@@ -118,6 +118,9 @@ pub struct Settings {
     pub glass: bool,
     /// Frosted glass (with `glass`): a blurred picture of what's behind the panel under a light tint.
     pub frosted: bool,
+    /// Glass (with `glass` and `frosted`): the blur is live, read and blurred on the graphics card
+    /// (glassgpu.rs); falls back to Frosted's CPU picture where that can't run.
+    pub live_glass: bool,
     pub glass_strength: f64,
 
     /// Tiny, ExtraSmall, Small, Default, Large, ExtraLarge.
@@ -258,6 +261,7 @@ impl Default for Settings {
             theme_accent: s("auto"),
             glass: false,
             frosted: false,
+            live_glass: false,
             glass_strength: 0.6,
             notch_size: s("ExtraSmall"),
             notch_max_w: 440,
@@ -445,8 +449,45 @@ pub fn set_ticktick_token(token: Option<&str>) {
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "FathNotch";
 
+/// Where FathNotch lives once installed: %LOCALAPPDATA%\Programs\FathNotch\FathNotch.exe.
+fn installed_exe() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("FathNotch").join("FathNotch.exe"))
+}
+
+/// Started from somewhere else (Downloads…): put a copy in the install folder (when there's none, or
+/// an older one), so "Open at login" never points at a file that gets moved or deleted.
+fn install_self() {
+    let (Ok(me), Some(target)) = (std::env::current_exe(), installed_exe()) else { return };
+    if me.eq_ignore_ascii_case_path(&target) {
+        return;
+    }
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let newer = match (modified(&me), modified(&target)) {
+        (Some(a), Some(b)) => a > b,
+        (_, None) => true,
+        _ => false,
+    };
+    if newer {
+        if let Some(dir) = target.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::copy(&me, &target);
+    }
+}
+
+trait PathEqIgnoreCase {
+    fn eq_ignore_ascii_case_path(&self, other: &std::path::Path) -> bool;
+}
+
+impl PathEqIgnoreCase for std::path::PathBuf {
+    fn eq_ignore_ascii_case_path(&self, other: &std::path::Path) -> bool {
+        self.to_string_lossy().eq_ignore_ascii_case(&other.to_string_lossy())
+    }
+}
+
+/// What "Open at login" runs: the installed copy when there is one, else this exe.
 fn run_command() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = installed_exe().filter(|p| p.exists()).or_else(|| std::env::current_exe().ok())?;
     Some(format!("\"{}\"", exe.display()))
 }
 
@@ -478,6 +519,50 @@ pub fn starts_with_windows() -> bool {
 }
 
 /// Turns "open at login" on (Run value pointing at this exe) or off, and records it in LaunchAtStartup.
+/// Task Manager / Settings → Apps → Startup keep their own on/off per Run entry here (an odd first byte
+/// is off). Turning "Open at login" on in FathNotch switches it back on there too.
+const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+fn startup_switched_off_by_windows() -> bool {
+    let mut buf = [0u8; 12];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(APPROVED_KEY),
+            &HSTRING::from(RUN_VALUE),
+            windows::Win32::System::Registry::RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut len),
+        )
+    }
+    .is_ok();
+    ok && len > 0 && buf[0] & 1 == 1
+}
+
+fn switch_on_in_windows() {
+    let on = [2u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    unsafe {
+        let _ = RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(APPROVED_KEY),
+            &HSTRING::from(RUN_VALUE),
+            windows::Win32::System::Registry::REG_BINARY.0,
+            Some(on.as_ptr() as _),
+            on.len() as u32,
+        );
+    }
+}
+
+/// Settings → General "Open at login", switched by the user.
+pub fn set_start_with_windows_by_user(on: bool) {
+    if on {
+        switch_on_in_windows();
+    }
+    set_start_with_windows(on);
+}
+
 pub fn set_start_with_windows(on: bool) {
     unsafe {
         if on {
@@ -512,6 +597,12 @@ pub fn apply_startup() {
             x.startup_default_applied = true;
         });
         s = get();
+    }
+    install_self();
+    // Switched off in Task Manager's Startup apps: show it as off here rather than fight it.
+    if s.launch_at_startup && startup_switched_off_by_windows() {
+        update_quiet(|x| x.launch_at_startup = false);
+        return;
     }
     set_start_with_windows(s.launch_at_startup);
 }

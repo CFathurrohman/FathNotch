@@ -681,7 +681,8 @@ impl Gfx {
     /// and blurs it, so `draw_frost` can lay it under the panel. Windows can't blur behind this kind of
     /// window itself, so this is taken once as the panel opens.
     pub fn capture_frost(&self, x: i32, y: i32) {
-        const DOWN: i32 = 14;
+        // A sixth of the size: soft, but shapes and colours behind still read through (macOS-like frost).
+        const DOWN: i32 = 6;
         let (w, h) = ((self.px_w / DOWN).max(2), (self.px_h / DOWN).max(2));
         let mut px = vec![0u8; (w * h * 4) as usize];
         unsafe {
@@ -699,19 +700,31 @@ impl Gfx {
             let _ = DeleteDC(dc);
             ReleaseDC(None, screen);
         }
-        // A few box-blur passes on the small picture: smooth light and colour, no detail.
-        for _ in 0..3 {
+        // Box-blur passes on the small picture: smooth light and colour, no detail.
+        for _ in 0..4 {
             px = box_blur(&px, w as usize, h as usize);
         }
+        // "Vibrancy": a little more colour and a touch lighter, so the glass glows rather than greys.
         for p in px.chunks_exact_mut(4) {
+            let (b, g, r) = (p[0] as f32, p[1] as f32, p[2] as f32);
+            let l = 0.299 * r + 0.587 * g + 0.114 * b;
+            let vivid = |c: f32| ((l + (c - l) * 1.35) * 1.06 + 6.0).clamp(0.0, 255.0) as u8;
+            p[0] = vivid(b);
+            p[1] = vivid(g);
+            p[2] = vivid(r);
             p[3] = 255;
         }
+        self.set_frost(&px, w as u32, h as u32);
+    }
+
+    /// Uses a ready blurred picture (BGRA, opaque) of what's behind the canvas, e.g. Glass's GPU one.
+    pub fn set_frost(&self, px: &[u8], w: u32, h: u32) {
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
             dpiX: 96.0,
             dpiY: 96.0,
         };
-        let bmp = unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, Some(px.as_ptr() as *const _), (w * 4) as u32, &props) }.ok();
+        let bmp = unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as *const _), w * 4, &props) }.ok();
         *self.frost.borrow_mut() = bmp;
     }
 

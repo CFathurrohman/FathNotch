@@ -88,8 +88,10 @@ pub fn build(scheme_id: &str, accent_id: &str, glass: bool, glass_strength: f64)
     let k = glass_strength.clamp(0.0, 1.0) as f32;
     let frosted = glass && settings::shared().frosted;
     // Tint: lower shows more of what's behind, higher keeps text easier to read (both glass kinds).
-    let pane = if frosted { 0.42 + 0.2 * k } else if glass { 0.42 + 0.4 * k } else { 1.0 };
-    let pill = if frosted { 0.5 + 0.35 * k } else if glass { 0.5 + 0.38 * k } else { 1.0 };
+    // Glass (live GPU blur) is clearer still: what's behind moves with it, so less tint reads as glass.
+    let live = frosted && settings::shared().live_glass;
+    let pane = if live { 0.18 + 0.32 * k } else if frosted { 0.22 + 0.33 * k } else if glass { 0.42 + 0.4 * k } else { 1.0 };
+    let pill = if live { 0.12 + 0.43 * k } else if frosted { 0.2 + 0.45 * k } else if glass { 0.5 + 0.38 * k } else { 1.0 };
     let text = color(sc.text, 1.0);
     let t = Theme {
         pill: color(sc.pill, pill),

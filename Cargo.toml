@@ -1,6 +1,6 @@
 [package]
 name = "fathnotch"
-version = "0.2.16"
+version = "0.2.17"
 edition = "2021"
 description = "A light dynamic island for Windows"
 license = "MIT"
@@ -41,6 +41,8 @@ features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D", # Glass material: live GPU blur of the screen behind (glassgpu.rs)
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Wdk_Graphics_Direct3D", # hardware: GPU temperatures as Task Manager reads them (services/hwmon.rs)

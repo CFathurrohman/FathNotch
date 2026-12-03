@@ -9,6 +9,7 @@ mod bg;
 mod clipboard;
 mod dragdrop;
 mod gfx;
+mod glassgpu;
 mod http;
 mod model;
 mod notch;
@@ -51,6 +52,10 @@ const TIMER_TICK: usize = 6;
 const TIMER_EYES: usize = 7;
 const TIMER_EDGE: usize = 8;
 const TIMER_DODGE: usize = 9;
+/// Frosted glass: a fresh picture of what's behind 4 times a second while the panel is open.
+const TIMER_FROST: usize = 10;
+/// Glass: checks the screen behind for changes 30 times a second (cheap when nothing changed).
+const TIMER_GLASS: usize = 11;
 
 thread_local! {
     static HIDDEN: RefCell<bool> = const { RefCell::new(false) };
@@ -598,7 +603,19 @@ fn key_from(vk: u32, ctrl: bool) -> Option<Key> {
     })
 }
 
+/// The window procedure. A panic must not cross into Windows (it aborts the whole app, which then
+/// "disappears"): it is caught here, logged with where it happened, and the message gets the default
+/// handling; the app carries on with the next one.
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wndproc_inner(hwnd, msg, wparam, lparam))) {
+        Ok(r) => r,
+        Err(_) => {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+}
+
+fn wndproc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_MOUSEMOVE => {
@@ -825,6 +842,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             with(|n| n.show_eyes());
                         }
                     }
+                    TIMER_FROST => {
+                        let s = settings::shared();
+                        let live = s.live_glass && glassgpu::ok();
+                        if s.glass && s.frosted && !live && with(|n| n.expanded()).unwrap_or(false) {
+                            redraw(hwnd);
+                        }
+                    }
+                    TIMER_GLASS => {
+                        if IsWindowVisible(hwnd).as_bool() && with(|n| n.poll_glass()).unwrap_or(false) {
+                            redraw(hwnd);
+                        }
+                    }
                     TIMER_TICK => {
                         // Once a second: timers, live values in the open panel, full-screen apps.
                         model::poll_timers();
@@ -866,6 +895,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             bg::WM_SETTINGS => {
                 apply_capture_affinity(hwnd);
+                {
+                    let s = settings::get();
+                    if !(s.glass && s.frosted && s.live_glass) {
+                        glassgpu::stop();
+                    }
+                }
                 register_hotkeys(hwnd);
                 SetTimer(hwnd, TIMER_IDLE, (settings::get().idle_rotate_sec.max(2) as u32) * 1000, None);
                 SetTimer(hwnd, TIMER_EYES, (settings::get().idle_eyes_every_sec.max(20) as u32) * 1000, None);
@@ -912,6 +947,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_DESTROY => {
+                // Release the screen duplication now: left to thread exit, its teardown can hang the process.
+                glassgpu::stop();
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -940,6 +977,12 @@ fn add_tray(hwnd: HWND) -> Result<NOTIFYICONDATAW> {
 }
 
 fn main() -> Result<()> {
+    // Any panic (here or on a background thread) goes to the log with its place, so a crash can be found.
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map_or(String::new(), |l| format!(" at {}:{}", l.file(), l.line()));
+        let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        log(&format!("PANIC{place}: {msg}"));
+    }));
     unsafe {
         // Screenshot mode (dev): FATHNOTCH_SHOT=<png> renders FATHNOTCH_DEMO's state off screen and exits.
         let shot = std::env::var("FATHNOTCH_SHOT").ok().filter(|s| !s.is_empty());
@@ -952,7 +995,12 @@ fn main() -> Result<()> {
                 let r = windows::Win32::System::Threading::WaitForSingleObject(_mutex, 15_000);
                 r == windows::Win32::Foundation::WAIT_OBJECT_0 || r == windows::Win32::Foundation::WAIT_ABANDONED
             };
-            if !got {
+            // A copy that has quit but whose exit is stuck (a graphics driver still tearing down) keeps the
+            // lock with no window left: only a copy with its notch window counts as running.
+            let alive = FindWindowW(w!("FathNotchRs"), None).is_ok_and(|h| {
+                !h.is_invalid() && SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1500, None).0 != 0
+            });
+            if !got && alive {
                 return Ok(());
             }
         }
@@ -1020,6 +1068,8 @@ fn main() -> Result<()> {
         }
         SetTimer(hwnd, TIMER_IDLE, (settings::get().idle_rotate_sec.max(2) as u32) * 1000, None);
         SetTimer(hwnd, TIMER_TICK, 1000, None);
+        SetTimer(hwnd, TIMER_FROST, 250, None);
+        SetTimer(hwnd, TIMER_GLASS, 33, None);
         if settings::get().repel_cursor {
             SetTimer(hwnd, TIMER_DODGE, 300, None);
         }
@@ -1194,6 +1244,7 @@ fn main() -> Result<()> {
             with(|n| n.shot = Some(path));
             redraw(hwnd);
             let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
+            glassgpu::stop();
             return Ok(());
         }
 
@@ -1221,6 +1272,7 @@ fn main() -> Result<()> {
             }
         }
         let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
+        glassgpu::stop();
         Ok(())
     }
 }
@@ -1261,7 +1313,9 @@ fn apply_capture_affinity(hwnd: HWND) {
     if std::env::var_os("FATHNOTCH_SHOT").is_some() {
         return;
     }
-    let hide = settings::get().hide_from_capture;
+    // Frosted glass also keeps it out: its picture of what's behind must not contain the notch itself.
+    let s = settings::get();
+    let hide = s.hide_from_capture || (s.glass && s.frosted);
     unsafe {
         let _ = SetWindowDisplayAffinity(hwnd, if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
     }

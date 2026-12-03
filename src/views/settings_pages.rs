@@ -105,12 +105,34 @@ pub fn general(p: &mut Pg) {
         if switch(p.ui, r, s.launch_at_startup) {
             let on = !s.launch_at_startup;
             bg::spawn(move || {
-                settings::set_start_with_windows(on);
+                settings::set_start_with_windows_by_user(on);
                 settings::update(|_| {});
             });
         }
     }
     p.tog(rr[1], s.low_memory_mode, |x, v| x.low_memory_mode = v);
+
+    // CPU temperature: where it comes from now, and a one-click setup for any PC (Intel included).
+    let hw = crate::services::hwmon::snapshot();
+    let (busy, result) = crate::services::cputemp::status();
+    let reading = match hw.cpu_temp {
+        Some(t) if hw.cpu_temp_source == "LibreHardwareMonitor" => format!("Working: {t:.0} °C from LibreHardwareMonitor."),
+        Some(t) => format!(
+            "Now {t:.0} °C from the processor's built-in graphics. Set up reads the CPU itself (needed on most Intel PCs)."
+        ),
+        None => "Not available on this PC yet. Set up makes it work on any PC.".to_string(),
+    };
+    let desc = if result.is_empty() {
+        format!("{reading} Downloads LibreHardwareMonitor and its PawnIO driver (free, open source) from their official releases, asks for administrator permission once, and starts it hidden at sign-in.")
+    } else {
+        format!("{result} {reading}")
+    };
+    let label = if busy { "Setting up…" } else if hw.cpu_temp_source == "LibreHardwareMonitor" { "Set up again" } else { "Set up" };
+    let bw = p.button_w("Set up again");
+    let rr = p.card(Some("CPU TEMPERATURE"), &[R::c("CPU temperature", desc, bw)]);
+    if p.button(rr[0], label, !busy) && !busy {
+        crate::services::cputemp::start();
+    }
 
     let status = crate::services::updater::status();
     let check_w = p.button_w("Check now");
@@ -140,22 +162,35 @@ pub fn appearance(p: &mut Pg) {
     if p.free() {
         p.caption("MATERIAL");
         let y = p.y;
+        // (name, line, glass, frosted, live)
         let materials = [
-            ("Solid", "Opaque, easiest to read", false, false),
-            ("Translucent", "Your wallpaper shows through", true, false),
-            ("Frosted", "Blurred glass, like macOS", true, true),
+            ("Solid", "Opaque, clearest", false, false, false),
+            ("Translucent", "See-through tint", true, false, false),
+            ("Frosted", "Blur, light on PC", true, true, false),
+            ("Glass", "Live blur on GPU", true, true, true),
         ];
-        for (i, (name, sub, glass, frosted)) in materials.into_iter().enumerate() {
-            let r = Rect::new(p.x + i as f32 * 167.0, y, 157.0, 108.0);
-            let selected = s.glass == glass && (s.frosted && s.glass) == frosted;
-            if material_card(p, r, name, sub, glass, frosted, selected, &s.theme_scheme) && !selected {
+        let gap = 8.0;
+        let cw = ((p.w - gap * 3.0) / 4.0).min(157.0);
+        for (i, (name, sub, glass, frosted, live)) in materials.into_iter().enumerate() {
+            let r = Rect::new(p.x + i as f32 * (cw + gap), y, cw, 108.0);
+            let cur = (s.glass, s.glass && s.frosted, s.glass && s.frosted && s.live_glass);
+            let selected = cur == (glass, frosted, live);
+            if material_card(p, r, name, sub, glass, frosted, live, selected, &s.theme_scheme) && !selected {
                 settings::update(|x| {
                     x.glass = glass;
                     x.frosted = frosted;
+                    x.live_glass = live;
                 });
             }
         }
         p.y = y + 112.0;
+        // Glass couldn't start here: say why, and that Frosted stands in.
+        let why = crate::glassgpu::status();
+        if s.glass && s.frosted && s.live_glass && !why.is_empty() {
+            let msg = format!("Glass isn't available on this PC right now, so Frosted is used: {why}");
+            p.ui.text(&msg, Rect::new(p.x + 4.0, p.y, p.w - 4.0, lh(11.0)), 11.0, REGULAR, color(0xF59E0B, 1.0), Align::Left);
+            p.y += lh(11.0) + 6.0;
+        }
 
         p.caption("COLOR SCHEME");
         let (cw, ch, gap) = (125.0, 85.0, 8.0);
@@ -218,7 +253,7 @@ pub fn appearance(p: &mut Pg) {
         &[
             R::t(
                 "Translucent",
-                "See-through notch and panels tinted by the color scheme. Frosted (above) blurs what's behind the open panel, from a picture taken as it opens.",
+                "See-through notch and panels tinted by the color scheme. Frosted (above) blurs what's behind from a picture refreshed a few times a second; Glass blurs it live on the graphics card. While either is on, the notch is left out of screenshots and recordings.",
             ),
             R::new("Tint", "Lower shows more of the wallpaper; higher keeps text easier to read.", 170.0, 22.0),
         ],
@@ -244,16 +279,28 @@ pub fn appearance(p: &mut Pg) {
 }
 
 /// Solid / Translucent: the notch as a pill over a bit of "wallpaper", with the name below (157 wide).
-fn material_card(p: &mut Pg, r: Rect, name: &str, sub: &str, glass: bool, frosted: bool, selected: bool, scheme_id: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn material_card(p: &mut Pg, r: Rect, name: &str, sub: &str, glass: bool, frosted: bool, live: bool, selected: bool, scheme_id: &str) -> bool {
     let t = p.ui.t;
     let sc = theme::scheme(scheme_id);
-    let frame = Rect::new(r.x, r.y, 157.0, 71.0);
+    let frame = Rect::new(r.x, r.y, r.w, 71.0);
     let border = if selected { t.accent } else { t.stroke };
     p.ui.g.stroke_round(frame.inset(1.0, 1.0).d2d(), 16.0, p.ui.c(border), 2.0);
     let wall = frame.inset(3.5, 3.5);
     wallpaper(p, wall, 14.0);
-    let pill = Rect::new(wall.cx() - 52.0, wall.cy() - 15.0, 104.0, 30.0);
-    if frosted {
+    let pw = (wall.w - 24.0).min(104.0);
+    let pill = Rect::new(wall.cx() - pw / 2.0, wall.cy() - 15.0, pw, 30.0);
+    if live {
+        // Clear glass: the wallpaper's colours still read through, a bright rim on top.
+        let a = color(0x3B82F6, 1.0);
+        let b = color(0xEC4899, 1.0);
+        let half = Rect::new(pill.x, pill.y, pill.w / 2.0 + 15.0, pill.h);
+        p.ui.fill(pill, 15.0, mix(a, b, 0.65));
+        p.ui.fill(half, 15.0, mix(a, b, 0.3));
+        p.ui.fill(pill, 15.0, color(0xFFFFFF, 0.14));
+        p.ui.fill(pill, 15.0, color(sc.pill, 0.3));
+        p.ui.g.stroke_round(pill.inset(1.5, 1.5).d2d(), 13.5, p.ui.c(color(0xFFFFFF, 0.35)), 1.0);
+    } else if frosted {
         // A milky, blurred-looking pill: the wallpaper's average colour softened under a light tint.
         p.ui.fill(pill, 15.0, mix(color(0x3B82F6, 1.0), color(0xEC4899, 1.0), 0.5));
         p.ui.fill(pill, 15.0, color(0xFFFFFF, 0.18));
@@ -266,7 +313,7 @@ fn material_card(p: &mut Pg, r: Rect, name: &str, sub: &str, glass: bool, froste
     p.ui.text(&format!("{:02}:{:02}", n.hour, n.minute), pill, 12.0, SEMIBOLD, color(sc.text, 1.0), Align::Center);
     p.ui.text(name, Rect::new(r.x + 4.0, frame.bottom() + 6.0, r.w, lh(12.0)), 12.0, SEMIBOLD, t.text, Align::Left);
     p.ui.text(sub, Rect::new(r.x + 4.0, frame.bottom() + 6.0 + lh(12.0), r.w, lh(11.0)), 11.0, REGULAR, t.subtext, Align::Left);
-    p.ui.clicked(Rect::new(r.x, r.y, 157.0, 71.0 + 6.0 + lh(12.0) + lh(11.0)))
+    p.ui.clicked(Rect::new(r.x, r.y, r.w, 71.0 + 6.0 + lh(12.0) + lh(11.0)))
 }
 
 /// A blue → pink gradient (30°) in a rounded rectangle: strips, clipped by rounded end caps.
@@ -334,7 +381,7 @@ const IDLE_ITEMS: [(&str, &str, &str); 12] = [
     ("gpu", "GPU", "Graphics card use (the main card), updated every second."),
     ("ram", "Memory", "How much RAM is in use."),
     ("net", "Internet speed", "Download speed, or upload when that's busier."),
-    ("cputemp", "CPU temperature", "From LibreHardwareMonitor when it's running; otherwise from the processor's built-in graphics, which sits on the same chip (Windows can't read most CPUs on its own)."),
+    ("cputemp", "CPU temperature", "From LibreHardwareMonitor, or the processor's built-in graphics (same chip). If it doesn't show (most Intel PCs), use General → CPU temperature → Set up."),
     ("gputemp", "GPU temperature", "The main graphics card, as Task Manager shows it."),
 ];
 

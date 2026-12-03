@@ -190,6 +190,9 @@ struct Sampler {
     /// LibreHardwareMonitor's WMI sensors (when it runs), and when we last looked for them.
     lhm: Option<windows::Win32::System::Wmi::IWbemServices>,
     lhm_at: Option<Instant>,
+    /// LibreHardwareMonitor's web server (current versions share their sensors only there): when it last
+    /// failed to answer, to look again only now and then.
+    lhm_http_fail: Option<Instant>,
     adapters: Vec<Adapter>,
     cpu_name: String,
     cores: usize,
@@ -215,6 +218,7 @@ impl Sampler {
             ping: None,
             lhm: None,
             lhm_at: None,
+            lhm_http_fail: None,
         };
         unsafe {
             if PdhOpenQueryW(PCWSTR::null(), 0, &mut s.query) == 0 {
@@ -232,6 +236,17 @@ impl Sampler {
     /// without a driver.
     fn cpu_temp(&mut self) -> Option<(f32, &'static str)> {
         use crate::services::brightness::{get_f64, get_str, query, wmi_at};
+        // LibreHardwareMonitor's local web server (set up by Settings → General → CPU temperature).
+        if self.lhm_http_fail.map_or(true, |t| t.elapsed() > Duration::from_secs(20)) {
+            match lhm_http_cpu() {
+                Some(t) => {
+                    self.lhm_http_fail = None;
+                    return Some((t, "LibreHardwareMonitor"));
+                }
+                None => self.lhm_http_fail = Some(Instant::now()),
+            }
+        }
+        // Older versions and Open Hardware Monitor share their sensors over WMI.
         // Look for the monitor's WMI sensors now and then (it may be started later).
         if self.lhm.is_none() && self.lhm_at.map_or(true, |t| t.elapsed() > Duration::from_secs(20)) {
             self.lhm_at = Some(Instant::now());
@@ -630,4 +645,38 @@ fn adapter_temp(luid: windows::Win32::Foundation::LUID) -> Option<f32> {
         // Tenths of a degree; 0 when the driver doesn't say.
         (ok && perf.Temperature > 0 && perf.Temperature < 1300).then(|| perf.Temperature as f32 / 10.0)
     }
+}
+
+/// The port Settings → General → CPU temperature sets LibreHardwareMonitor's web server to.
+pub const LHM_PORT: u16 = 8085;
+
+/// CPU temperature from LibreHardwareMonitor's web server (`/data.json`): the package / Tctl sensor when
+/// there is one, else the hottest CPU temperature sensor.
+fn lhm_http_cpu() -> Option<f32> {
+    let r = crate::http::get(&format!("http://127.0.0.1:{LHM_PORT}/data.json")).ok()?;
+    if !r.ok() {
+        return None;
+    }
+    let root: serde_json::Value = serde_json::from_str(&r.body).ok()?;
+    let mut best: Option<(i32, f32)> = None;
+    fn walk(v: &serde_json::Value, best: &mut Option<(i32, f32)>) {
+        let id = v.get("SensorId").and_then(|s| s.as_str()).unwrap_or("").to_lowercase();
+        let kind = v.get("Type").and_then(|s| s.as_str()).unwrap_or("");
+        if kind == "Temperature" && (id.starts_with("/amdcpu") || id.starts_with("/intelcpu") || id.contains("/cpu")) {
+            let name = v.get("Text").and_then(|s| s.as_str()).unwrap_or("").to_lowercase();
+            if let Some(t) = v.get("RawValue").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|t| *t > 1.0 && *t < 125.0) {
+                let rank = if name.contains("package") || name.contains("tctl") || name.contains("tdie") { 2 } else if name.contains("core") { 1 } else { 0 };
+                if best.map_or(true, |(r0, t0)| rank > r0 || (rank == r0 && t > t0)) {
+                    *best = Some((rank, t));
+                }
+            }
+        }
+        if let Some(children) = v.get("Children").and_then(|c| c.as_array()) {
+            for c in children {
+                walk(c, best);
+            }
+        }
+    }
+    walk(&root, &mut best);
+    best.map(|(_, t)| t)
 }

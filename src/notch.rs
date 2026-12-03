@@ -115,6 +115,8 @@ pub struct Notch {
     beat: (f32, f32, Option<Instant>),
     /// Frosted glass: when the picture of what's behind was last taken.
     frost_at: Option<Instant>,
+    /// Glass: when the screen behind was last checked.
+    glass_at: Option<Instant>,
     alert: Option<Alert>,
     queue: VecDeque<Alert>,
     pub alert_until: Option<Instant>,
@@ -468,6 +470,7 @@ impl Notch {
             tool_from: None,
             beat: (0.0, 0.1, None),
             frost_at: None,
+            glass_at: None,
             alert: None,
             queue: VecDeque::new(),
             alert_until: None,
@@ -500,6 +503,27 @@ impl Notch {
 
     pub fn expanded(&self) -> bool {
         self.expanded
+    }
+
+    /// Glass material: reads the screen behind if it changed (30 times a second while open, 10 closed).
+    /// True when there's a new picture to draw.
+    pub fn poll_glass(&mut self) -> bool {
+        let s = settings::shared();
+        if !(s.glass && s.frosted && s.live_glass) {
+            return false;
+        }
+        let every = if self.expanded || self.animating() { 0 } else { 100 };
+        if self.glass_at.is_some_and(|t| t.elapsed() < Duration::from_millis(every)) {
+            return false;
+        }
+        self.glass_at = Some(Instant::now());
+        match crate::glassgpu::poll(self.win_x + self.shove_px(), self.win_y, self.gfx.px_w, self.gfx.px_h) {
+            Ok(Some((px, w, h))) => {
+                self.gfx.set_frost(&px, w, h);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn panel_scale() -> f32 {
@@ -603,7 +627,8 @@ impl Notch {
                 "Row" => {
                     let fs = idle_font(h);
                     let items = row_items();
-                    let total: f32 = items.iter().map(|i| 20.0 + self.gfx.measure(&i.value, fs, SEMIBOLD)).sum::<f32>()
+                    // Each item at the width of its widest value, so live numbers don't make the notch twitch.
+                    let total: f32 = items.iter().map(|i| 20.0 + self.idle_item_w(i, fs)).sum::<f32>()
                         + 18.0 * (items.len() as f32 - 1.0).max(0.0);
                     (total + 40.0).min(ROW_MAX_W).max(w)
                 }
@@ -654,6 +679,10 @@ impl Notch {
             "prayer" => "Maghrib 00:00",
             "todos" => "00 open",
             "battery" => "100%",
+            "date" => "Wed 30",
+            "cpu" | "gpu" | "ram" => "100%",
+            "net" => "00.0 MB/s",
+            "cputemp" | "gputemp" => "100°C",
             _ => "",
         };
         self.gfx.measure(&i.value, fs, SEMIBOLD).max(self.gfx.measure(template, fs, SEMIBOLD))
@@ -977,24 +1006,27 @@ impl Notch {
                 c.a *= vis;
             }
         }
-        // Frosted glass: a fresh picture of what's behind every 1.5 s (and when the panel opens). The notch
-        // is left out of screen captures for that moment, so it doesn't photograph itself.
+        // Frosted glass: a fresh picture of what's behind every 1.5 s (and when the panel opens). While
+        // Frosted is on the notch stays out of screen captures (see apply_capture_affinity), so the picture
+        // never contains the notch itself, and nothing has to switch per picture (that made it blink).
         let s = settings::shared();
         let frosted = s.glass && s.frosted;
-        if frosted && self.frost_at.map_or(true, |t| t.elapsed() > Duration::from_millis(1500)) {
-            self.frost_at = Some(Instant::now());
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
-                if !s.hide_from_capture {
-                    let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-                    let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-                }
-                self.gfx.capture_frost(self.win_x + self.shove_px(), self.win_y);
-                if !s.hide_from_capture {
-                    let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
-                }
-            }
+        // 4 times a second while the panel is open, once a second for the small closed notch.
+        let every = if self.expanded { 250 } else { 1000 };
+        // Glass: the GPU keeps the picture live (poll_glass); Frosted's CPU picture only when it can't run.
+        let live = frosted && s.live_glass && crate::glassgpu::ok();
+        if live && !self.gfx.has_frost() {
+            crate::glassgpu::invalidate();
+            self.glass_at = None;
+            self.poll_glass();
         }
+        // (It may have just failed to start: then Frosted's picture this very frame.)
+        let live = live && crate::glassgpu::ok();
+        if frosted && !live && self.frost_at.map_or(true, |t| t.elapsed() > Duration::from_millis(every)) {
+            self.frost_at = Some(Instant::now());
+            self.gfx.capture_frost(self.win_x + self.shove_px(), self.win_y);
+        }
+        let _ = hwnd;
         {
             let g = &self.gfx;
             // Closed (no panel showing): only the strip around the pill is drawn and put on screen.
@@ -1207,7 +1239,7 @@ impl Notch {
                     // Every item side by side.
                     "Row" => {
                         let items = row_items();
-                        let mut widths: Vec<f32> = items.iter().map(|i| 20.0 + g.measure(&i.value, fs, SEMIBOLD)).collect();
+                        let mut widths: Vec<f32> = items.iter().map(|i| 20.0 + self.idle_item_w(i, fs)).collect();
                         // Only the items that fit (Items in a row, and the canvas), first ones first.
                         while widths.len() > 1 && widths.iter().sum::<f32>() + 18.0 * (widths.len() as f32 - 1.0) > r.w - 36.0 {
                             widths.pop();
