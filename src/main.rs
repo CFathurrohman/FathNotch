@@ -330,7 +330,11 @@ thread_local! {
 
 /// Runs `f` on the notch if it exists and isn't already borrowed (re-entrant messages are skipped).
 fn with<R>(f: impl FnOnce(&mut Notch) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+    // A panic inside (a bug in one frame or one tool) is caught here: logged by the panic hook, that one frame is
+    // lost, and the app keeps running instead of closing.
+    APP.with(|a| {
+        a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().and_then(|n| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(n))).ok()))
+    })
 }
 
 /// Draws a frame now and applies what it asked for (keyboard focus).

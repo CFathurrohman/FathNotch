@@ -1,6 +1,6 @@
 [package]
 name = "fathnotch"
-version = "0.2.17"
+version = "0.3.0"
 edition = "2021"
 description = "A light dynamic island for Windows"
 license = "MIT"
@@ -43,6 +43,7 @@ features = [
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D", # Glass material: live GPU blur of the screen behind (glassgpu.rs)
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc", # compiles the glass shader at start (d3dcompiler_47, part of Windows)
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Wdk_Graphics_Direct3D", # hardware: GPU temperatures as Task Manager reads them (services/hwmon.rs)
@@ -88,5 +89,7 @@ features = [
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# Unwind (not abort): a bug in one frame is caught and logged (see `with` and the window procedure in main.rs)
+# instead of closing the app.
+panic = "unwind"
 strip = true

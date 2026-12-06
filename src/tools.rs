@@ -10,24 +10,27 @@ pub struct Tool {
 /// Content width of the open panel (DIP, before "Panel size" scaling).
 pub const CONTENT_W: f32 = 720.0;
 
+/// Every tab is the same height, so switching tabs never makes the panel jump (Hardware scrolls inside it).
+pub const TAB_H: f32 = 245.0;
+
 pub const TOOLS: &[Tool] = &[
-    Tool { id: "home", title: "", icon: "Grid", height: 220.0 },
-    Tool { id: "control", title: "Control", icon: "Adjust", height: 236.0 },
-    Tool { id: "shelf", title: "Shelf", icon: "ArchiveBox", height: 220.0 },
-    Tool { id: "phone", title: "Phone", icon: "DevicePhone", height: 220.0 },
-    Tool { id: "clipboard", title: "Clipboard", icon: "ClipboardList", height: 220.0 },
-    Tool { id: "teleprompter", title: "Teleprompter", icon: "Teleprompter", height: 220.0 },
-    Tool { id: "shortcuts", title: "Shortcuts", icon: "Stack", height: 220.0 },
-    Tool { id: "nowplaying", title: "Now Playing", icon: "MusicNote", height: 220.0 },
-    Tool { id: "note", title: "Quick Note", icon: "BookOpen", height: 220.0 },
-    Tool { id: "todos", title: "To-Dos", icon: "ListBullet", height: 220.0 },
-    Tool { id: "timer", title: "Timers", icon: "Clock", height: 220.0 },
-    Tool { id: "calendar", title: "Calendar", icon: "CalendarDays", height: 245.0 },
-    Tool { id: "prayer", title: "Prayer", icon: "Moon", height: 220.0 },
-    Tool { id: "notifications", title: "Notifications", icon: "Bell", height: 220.0 },
-    Tool { id: "weather", title: "Weather", icon: "Cloud", height: 245.0 },
-    Tool { id: "system", title: "Hardware", icon: "Cpu", height: 330.0 },
-    Tool { id: "emoji", title: "Emoji", icon: "FaceSmile", height: 245.0 },
+    Tool { id: "home", title: "", icon: "Grid", height: TAB_H },
+    Tool { id: "control", title: "Control", icon: "Adjust", height: TAB_H },
+    Tool { id: "shelf", title: "Shelf", icon: "ArchiveBox", height: TAB_H },
+    Tool { id: "phone", title: "Phone", icon: "DevicePhone", height: TAB_H },
+    Tool { id: "clipboard", title: "Clipboard", icon: "ClipboardList", height: TAB_H },
+    Tool { id: "teleprompter", title: "Teleprompter", icon: "Teleprompter", height: TAB_H },
+    Tool { id: "shortcuts", title: "Shortcuts", icon: "Stack", height: TAB_H },
+    Tool { id: "nowplaying", title: "Now Playing", icon: "MusicNote", height: TAB_H },
+    Tool { id: "note", title: "Quick Note", icon: "BookOpen", height: TAB_H },
+    Tool { id: "todos", title: "To-Dos", icon: "ListBullet", height: TAB_H },
+    Tool { id: "timer", title: "Timers", icon: "Clock", height: TAB_H },
+    Tool { id: "calendar", title: "Calendar", icon: "CalendarDays", height: TAB_H },
+    Tool { id: "prayer", title: "Prayer", icon: "Moon", height: TAB_H },
+    Tool { id: "notifications", title: "Notifications", icon: "Bell", height: TAB_H },
+    Tool { id: "weather", title: "Weather", icon: "Cloud", height: TAB_H },
+    Tool { id: "system", title: "Hardware", icon: "Cpu", height: TAB_H },
+    Tool { id: "emoji", title: "Emoji", icon: "FaceSmile", height: TAB_H },
 ];
 
 /// Settings opens taller than the tools, without a tab bar (as the C# app).
@@ -40,20 +43,14 @@ pub const MIN_H: f32 = 160.0;
 
 /// Tools whose height the user drags (saved in settings, as the C# app did).
 pub fn resizable(id: &str) -> bool {
-    matches!(id, "note" | "notifications" | "phone" | "teleprompter")
+    // None any more: every tab shares TAB_H (they used to be dragged to different heights).
+    let _ = id;
+    false
 }
 
-/// Content height of tool `id`, including the user's resize.
+/// Content height of tool `id` (TAB_H for every tab; Settings is taller).
 pub fn height(id: &str) -> f32 {
-    let s = crate::services::settings::get();
-    let h = match id {
-        "note" => s.note_height,
-        "notifications" => s.notifications_height,
-        "phone" => s.phone_height,
-        "teleprompter" => s.prompter_height,
-        _ => return find(id).height,
-    };
-    (h as f32).clamp(MIN_H, MAX_H)
+    find(id).height
 }
 
 pub fn set_height(id: &str, h: f32, save: bool) {

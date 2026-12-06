@@ -313,6 +313,7 @@ impl Sampler {
             per.sort_by_key(|(i, _)| *i);
             hw.threads = per.into_iter().map(|(_, v)| v).collect();
 
+
             // GPU use: per adapter, sum each engine kind over processes, then the busiest kind.
             let mut kinds: HashMap<(String, String), f64> = HashMap::new();
             for (name, v) in counter_array(self.gpu_engine) {

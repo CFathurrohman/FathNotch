@@ -57,7 +57,7 @@ pub fn displays() -> Vec<Display> {
         } else {
             format!("{} ({label})", m.description)
         };
-        let level = ((cur.clamp(min, max) - min) as f64 * 100.0 / (max - min) as f64).round() as u32;
+        let level = ((cur.min(max).max(min) - min) as f64 * 100.0 / (max - min) as f64).round() as u32;
         ranges.insert(m.id.clone(), (min, max));
         list.push(Display { id: m.id.clone(), name, level, internal: false });
         false

@@ -186,88 +186,90 @@ fn ramp(el: f32, a: f32, b: f32) -> f32 {
     ease01((el - a) / (b - a))
 }
 
-/// A blink: 1 open, dipping to 0 between `a` and `b` (shut for the middle `hold`).
+/// A blink: 1 open, dipping to 0 between `a` and `b` (shut for the middle `hold`). Like a real blink the
+/// lid drops fast (accelerating) and lifts more slowly (settling): about a third down, two thirds up.
 fn blink(el: f32, a: f32, b: f32, hold: f32) -> f32 {
-    let mid = (a + b) / 2.0;
-    let half = ((b - a) - hold) / 2.0;
-    if el < a || el > b {
-        1.0
-    } else if el < mid - hold / 2.0 {
-        1.0 - ramp(el, a, a + half)
-    } else if el < mid + hold / 2.0 {
+    if el <= a || el >= b {
+        return 1.0;
+    }
+    let moving = ((b - a) - hold).max(0.02);
+    let (down, up) = (moving * 0.36, moving * 0.64);
+    if el < a + down {
+        let x = (el - a) / down;
+        1.0 - x * x
+    } else if el < a + down + hold {
         0.0
     } else {
-        ramp(el, b - half, b)
+        let x = clamp01((el - a - down - hold) / up);
+        1.0 - (1.0 - x).powi(3)
     }
+}
+
+/// A quick eye movement (saccade) from 0 to 1 starting at `a` over `dur`: fast, a slight overshoot, settle.
+fn sacc(el: f32, a: f32, dur: f32) -> f32 {
+    let x = clamp01((el - a) / dur);
+    let (c1, c3) = (1.1, 2.1);
+    1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+}
+
+/// How shut the eyes are for a closed-eye moment ("^ ^" or "‿ ‿") between `a` and `b`, with soft edges.
+fn shut(el: f32, a: f32, b: f32) -> f32 {
+    ramp(el, a - 0.12, a) * (1.0 - ramp(el, b, b + 0.16))
 }
 
 /// The cat's face at `el` seconds into animation `kind`.
 fn face(kind: u8, el: f32) -> Face {
     let k = EYES_SECS;
     // Every animation opens over the first 0.4 s and closes over the last 0.4 s.
-    let lids = ease01(el / 0.4).min(ease01((k - el) / 0.4));
-    match kind % EYE_KINDS {
-        // Sleepy: half-closed eyes, two slow blinks, then dozing off with closed "‿ ‿" eyes.
+    // Every animation opens over the first 0.45 s (lids lifting, eased) and closes over the last 0.4 s.
+    let lids = (1.0 - (1.0 - clamp01(el / 0.45)).powi(3)).min(ease01((k - el) / 0.4));
+    // Alive between moves: the pupils never sit perfectly still (small drift), the lids breathe a little.
+    let drift = (0.05 * (el * 1.7).sin() + 0.035 * (el * 3.1 + 1.3).sin(), 0.04 * (el * 1.3 + 0.7).sin());
+    let breathe = 1.0 - 0.035 * (0.5 + 0.5 * (el * 2.4).sin());
+    let mut f = match kind % EYE_KINDS {
+        // Sleepy: heavy half-closed lids that keep sinking, two slow blinks, then dozing off "‿ ‿".
         1 => {
-            let o = lids * 0.5 * blink(el, 1.0, 1.7, 0.2) * blink(el, 2.0, 2.6, 0.15);
-            let doze = (2.75..k - 0.15).contains(&el);
-            Face {
-                open: [if doze { 0.0 } else { o }; 2],
-                arc: [if doze { -1.0 } else { 0.0 }; 2],
-                look: (0.0, 0.35),
-                pupil: 0.5,
-            }
+            let sink = 0.62 - 0.14 * ramp(el, 0.5, 2.6);
+            let doze = shut(el, 2.8, k - 0.2);
+            let o = lids * sink * blink(el, 1.0, 1.85, 0.25) * blink(el, 2.05, 2.75, 0.2) * (1.0 - doze);
+            Face { open: [o; 2], arc: [-doze; 2], look: (0.0, 0.25 + 0.15 * ramp(el, 0.5, 2.6)), pupil: 0.52 }
         }
-        // Wink: looks at you, winks the right eye, then a happy blink.
+        // Wink: looks at you, pupils narrowing; winks the right eye, then a happy "^ ^".
         2 => {
-            let wink = (1.25..1.85).contains(&el);
-            let happy = (2.5..2.95).contains(&el);
+            let wink = shut(el, 1.25, 1.8);
+            let happy = shut(el, 2.5, 2.95);
             Face {
-                open: [if happy { 0.0 } else { lids }, if wink || happy { 0.0 } else { lids * blink(el, 1.1, 2.0, 0.6) }],
-                arc: [if happy { 1.0 } else { 0.0 }, if wink || happy { 1.0 } else { 0.0 }],
+                open: [lids * (1.0 - happy), lids * (1.0 - wink.max(happy))],
+                arc: [happy, wink.max(happy)],
                 look: (0.0, 0.0),
-                pupil: 0.5 - 0.1 * ramp(el, 0.4, 1.0),
+                pupil: 0.52 - 0.12 * ramp(el, 0.4, 1.1),
             }
         }
-        // Curious: wide eyes look up, dart left and right, then a quick double blink.
+        // Curious: wide eyes, pupils widening, a glance up, quick darts left and right, a double blink.
         3 => {
-            let up = ramp(el, 0.5, 0.8) * (1.0 - ramp(el, 2.2, 2.5));
-            let dart = if el < 1.1 {
-                0.0
-            } else if el < 1.3 {
-                -ramp(el, 1.1, 1.3)
-            } else if el < 1.6 {
-                -1.0 + 2.0 * ramp(el, 1.4, 1.6)
-            } else if el < 1.9 {
-                1.0 - 2.0 * ramp(el, 1.75, 1.9)
-            } else {
-                -1.0 + ramp(el, 2.0, 2.2)
-            };
-            let o = lids * blink(el, 2.55, 2.75, 0.03) * blink(el, 2.85, 3.05, 0.03);
-            Face { open: [o; 2], arc: [0.0; 2], look: (dart, -0.5 * up), pupil: 0.62 }
+            let up = sacc(el, 0.5, 0.22) * (1.0 - sacc(el, 2.2, 0.25));
+            let dart = -sacc(el, 1.1, 0.16) + 2.0 * sacc(el, 1.45, 0.16) - 2.0 * sacc(el, 1.8, 0.16) + sacc(el, 2.1, 0.2);
+            let o = lids * blink(el, 2.55, 2.74, 0.02) * blink(el, 2.86, 3.05, 0.02);
+            Face { open: [o; 2], arc: [0.0; 2], look: (dart, -0.55 * up), pupil: 0.5 + 0.14 * ramp(el, 0.3, 0.9) }
         }
-        // Look around: glance left and right, then a slow "^ ^" cat blink (how cats blink at someone they like).
+        // Look around: glance left, then right, back to you, then a slow "^ ^" cat blink (how cats blink at
+        // someone they like), pupils narrowing as it relaxes.
         _ => {
-            let smiling = (2.12..2.68).contains(&el);
-            let o = lids * blink(el, 2.0, 2.9, 0.4);
-            let look = if el < 0.9 {
-                0.0
-            } else if el < 1.45 {
-                -ramp(el, 0.9, 1.2)
-            } else if el < 1.95 {
-                -1.0 + 2.0 * ramp(el, 1.45, 1.75)
-            } else {
-                1.0 - ramp(el, 1.95, 2.2)
-            };
+            let look = -sacc(el, 0.9, 0.2) + 2.0 * sacc(el, 1.45, 0.24) - sacc(el, 1.95, 0.22);
+            let smile = shut(el, 2.15, 2.65);
+            let o = lids * (1.0 - smile);
             let pupil = if el < 2.6 { 0.58 - 0.2 * ramp(el, 0.4, 1.0) } else { 0.38 + 0.16 * ramp(el, 2.6, 3.0) };
-            Face {
-                open: [if smiling { 0.0 } else { o }; 2],
-                arc: [if smiling { 1.0 } else { 0.0 }; 2],
-                look: (look, 0.0),
-                pupil,
-            }
+            Face { open: [o; 2], arc: [smile; 2], look: (look, 0.0), pupil }
+        }
+    };
+    f.look.0 += drift.0;
+    f.look.1 += drift.1;
+    for o in &mut f.open {
+        if *o > 0.5 {
+            *o *= breathe;
         }
     }
+    f
 }
 
 /// A cute white cat face: round-ish, gently slanted eyes with big dark pupils (no highlights).
@@ -278,15 +280,20 @@ fn draw_eyes(g: &Gfx, r: &Rect, el: f32, a: f32, t: &Theme, kind: u8) {
     let fade = clamp01(el / 0.2).min(clamp01((k - el) / 0.2));
     let cy = r.cy();
     let size = (r.h * 0.26).clamp(7.0, 11.0);
-    // White on the black pill (the scheme's text colour, so light schemes stay readable).
-    let white = with_alpha(t.text, a * fade);
-    let dark = with_alpha(t.pill, a * fade);
+    // Always the same cat whatever the colour scheme: white eyes, near-black pupils.
+    let _ = t;
+    let white = color(0xF5F5F7, a * fade);
+    let dark = color(0x101014, a * fade);
     let p = crate::gfx::pt;
     let w = size * 1.1; // half width of an eye
+    // The head turns a touch with the gaze: both eyes shift a little the way the pupils look.
+    let head = (f.look.0 * size * 0.18, f.look.1 * size * 0.12);
     for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-        let cx = r.cx() + side * size * 2.0;
-        if f.arc[i] != 0.0 {
-            // Shut: "^" (happy) or "‿" (asleep).
+        let cx = r.cx() + side * size * 2.0 + head.0;
+        let cy = cy + head.1;
+        // Shut eyes: "^" (happy) or "‿" (asleep), fading in as the lids close (`arc` is how shut, signed).
+        let shut_w = f.arc[i].abs();
+        if shut_w > 0.01 {
             let up = f.arc[i] > 0.0;
             let (ey, cy2) = if up { (cy + size * 0.3, cy - size * 0.7) } else { (cy - size * 0.1, cy + size * 0.8) };
             if let Some(geo) = g.path(|sink| unsafe {
@@ -295,34 +302,43 @@ fn draw_eyes(g: &Gfx, r: &Rect, el: f32, a: f32, t: &Theme, kind: u8) {
                 sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(cx - w * 0.45, cy2), point2: p(cx + w * 0.45, cy2), point3: p(cx + w * 0.85, ey) });
                 sink.EndFigure(D2D1_FIGURE_END_OPEN);
             }) {
-                g.stroke_geometry(&geo.into(), white, size * 0.32);
+                let k = clamp01((shut_w - 0.35) / 0.65);
+                g.stroke_geometry(&geo.into(), with_alpha(white, white.a * k), size * 0.32);
             }
-            continue;
         }
 
-        let open = f.open[i].max(0.06);
-        let h = size * 0.95 * open; // half height: nearly round when open
+        let open = f.open[i];
+        if open < 0.04 {
+            continue;
+        }
+        // The upper lid does the closing: the top edge comes down a long way, the bottom rises only a little,
+        // so a blink sweeps down over the eye (and the pupil) instead of squashing it from both sides.
+        let full = size * 0.95; // half height when wide open: nearly round
+        let top = full * open;
+        let bottom = full * (0.25 + 0.75 * open);
+        let mid = cy + (full - bottom) * 0.9;
         // A gentle slant: outer corner a little higher than the inner one.
-        let inner = (cx - side * w, cy + size * 0.04);
-        let outer = (cx + side * w, cy - size * 0.14 * open.max(0.3));
-        if let Some(geo) = g.path(|sink| unsafe {
+        let inner = (cx - side * w, mid + size * 0.04);
+        let outer = (cx + side * w, mid - size * 0.14 * open.max(0.3));
+        let Some(geo) = g.path(|sink| unsafe {
             use windows::Win32::Graphics::Direct2D::Common::{D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
             sink.BeginFigure(p(inner.0, inner.1), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(inner.0, cy - h * 1.3), point2: p(outer.0, outer.1 - h * 1.25), point3: p(outer.0, outer.1) });
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(outer.0, cy + h * 1.3), point2: p(inner.0, cy + h * 1.3), point3: p(inner.0, inner.1) });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(inner.0, mid - top * 1.3), point2: p(outer.0, outer.1 - top * 1.25), point3: p(outer.0, outer.1) });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(outer.0, mid + bottom * 1.3), point2: p(inner.0, mid + bottom * 1.3), point3: p(inner.0, inner.1) });
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        }) {
-            g.fill_geometry(&geo.into(), white);
-        }
-        // Pupil, kept inside the eye.
-        if open > 0.3 {
-            let ox = f.look.0 * w * 0.3;
-            let room = h * (1.0 - (ox / w).powi(2)).max(0.0).sqrt();
-            let ry = (h * 0.8).min(room * 0.9);
-            let py = cy - size * 0.02 + f.look.1 * (h - ry).max(0.0);
-            let rx = (size * f.pupil).min(ry);
-            g.fill_ellipse(D2D1_ELLIPSE { point: p(cx + ox, py), radiusX: rx, radiusY: ry }, dark);
-        }
+        }) else {
+            continue;
+        };
+        let geo: windows::Win32::Graphics::Direct2D::ID2D1Geometry = geo.into();
+        g.fill_geometry(&geo, white);
+        // Pupil, sized for the wide-open eye and cut by the lids, so a closing lid covers it.
+        let ox = f.look.0 * w * 0.3;
+        let ry = full * 0.8;
+        let py = cy - size * 0.02 + f.look.1 * full * 0.2;
+        let rx = (size * f.pupil).min(ry);
+        g.push_shape_clip(&geo);
+        g.fill_ellipse(D2D1_ELLIPSE { point: p(cx + ox, py), radiusX: rx, radiusY: ry }, dark);
+        g.pop_shape_clip();
     }
 }
 
@@ -498,7 +514,7 @@ impl Notch {
     }
 
     pub fn animating(&self) -> bool {
-        self.width.moving() || self.height.moving() || self.alert_mix.moving() || self.level.moving() || self.idle_swap.moving() || self.conceal.moving() || self.shove.moving() || self.busy
+        self.width.moving() || self.height.moving() || self.alert_mix.moving() || self.level.moving() || self.idle_swap.moving() || self.conceal.moving() || self.shove.moving() || self.busy || crate::theme::tone_easing()
     }
 
     pub fn expanded(&self) -> bool {
@@ -517,7 +533,18 @@ impl Notch {
             return false;
         }
         self.glass_at = Some(Instant::now());
-        match crate::glassgpu::poll(self.win_x + self.shove_px(), self.win_y, self.gfx.px_w, self.gfx.px_h) {
+        // The glass follows the notch's outline (its rim bends and lights the edge), in device px.
+        let (o, _) = self.outline();
+        let k = self.gfx.scale;
+        let look = crate::glassgpu::Look {
+            rect: [o.x * k, o.y * k, (o.x + o.w) * k, (o.y + o.h) * k],
+            radius: o.radius * k,
+            scale: k,
+            attached: o.y < 1.0,
+            light: crate::theme::tone_mix(),
+            tint: s.glass_strength as f32,
+        };
+        match crate::glassgpu::poll(self.win_x + self.shove_px(), self.win_y, self.gfx.px_w, self.gfx.px_h, &look) {
             Ok(Some((px, w, h))) => {
                 self.gfx.set_frost(&px, w, h);
                 true
@@ -899,6 +926,12 @@ impl Notch {
         let now = Instant::now();
         let dt = self.last_frame.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32()).min(0.05);
         self.last_frame = Some(now);
+        // Animations: Off: every size and shape change lands at once.
+        if settings::anim_scale() <= 0.0 {
+            for s in [&mut self.width, &mut self.height, &mut self.alert_mix, &mut self.level, &mut self.idle_swap, &mut self.conceal, &mut self.shove] {
+                s.snap();
+            }
+        }
         let mut moving = false;
         moving |= self.width.step(dt);
         moving |= self.height.step(dt);
@@ -1015,13 +1048,18 @@ impl Notch {
         let every = if self.expanded { 250 } else { 1000 };
         // Glass: the GPU keeps the picture live (poll_glass); Frosted's CPU picture only when it can't run.
         let live = frosted && s.live_glass && crate::glassgpu::ok();
-        if live && !self.gfx.has_frost() {
-            crate::glassgpu::invalidate();
+        if live {
+            // Every frame: the rim follows the outline as it morphs (cheap when nothing changed).
+            if !self.gfx.has_frost() {
+                crate::glassgpu::invalidate();
+            }
             self.glass_at = None;
             self.poll_glass();
         }
         // (It may have just failed to start: then Frosted's picture this very frame.)
         let live = live && crate::glassgpu::ok();
+        // Glass text tone follows how bright the backdrop is (light glass + dark text over bright pages).
+        crate::theme::tone_feed(if live { crate::glassgpu::backdrop_luma() } else { None }, crate::theme::scheme(&s.theme_scheme).light);
         if frosted && !live && self.frost_at.map_or(true, |t| t.elapsed() > Duration::from_millis(every)) {
             self.frost_at = Some(Instant::now());
             self.gfx.capture_frost(self.win_x + self.shove_px(), self.win_y);

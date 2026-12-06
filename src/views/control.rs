@@ -136,7 +136,7 @@ pub fn draw(ui: &mut Ui, s: &mut State, r: Rect, _go: &mut Option<&'static str>)
     match s.detail {
         Some(det) => {
             // Slides in from the right (24 px, 260 ms) and fades in.
-            let k = ((model::clock_secs() - s.detail_at) / 0.26).clamp(0.0, 1.0) as f32;
+            let k = (crate::services::settings::anim_secs((model::clock_secs() - s.detail_at) as f32) / 0.26).clamp(0.0, 1.0);
             if k < 1.0 {
                 ui.animate = true;
             }
@@ -195,7 +195,7 @@ fn draw_tiles(ui: &mut Ui, s: &mut State, d: &Data, r: Rect) {
     let mut cols = Vec::new();
     for i in 0..5 {
         // Rise in, 40 ms apart (C# RiseIn).
-        let k = ((model::clock_secs() - s.shown_at - 0.04 * i as f64) / 0.32).clamp(0.0, 1.0) as f32;
+        let k = ((crate::services::settings::anim_secs((model::clock_secs() - s.shown_at) as f32) - 0.04 * i as f32) / 0.32).clamp(0.0, 1.0);
         if k < 1.0 {
             ui.animate = true;
         }

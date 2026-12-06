@@ -207,7 +207,7 @@ impl Gfx {
             (0, self.px_w)
         } else {
             let x0 = ((x * self.scale).floor() as i32).clamp(0, self.px_w - 1);
-            (x0, (((x + w) * self.scale).ceil() as i32).clamp(x0 + 1, self.px_w) - x0)
+            (x0, (((x + w) * self.scale).ceil() as i32).min(self.px_w).max(x0 + 1) - x0)
         };
         self.region.set(py);
         self.region_x.set((px0, pw));

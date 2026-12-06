@@ -210,7 +210,7 @@ fn month_card(ui: &mut Ui, s: &mut State, card: Rect) {
     // The month glides in from the side it comes from.
     let (mut dx, mut fade) = (0.0, 1.0);
     if let Some((at, dir)) = s.slide {
-        let p = ease_out(at.elapsed().as_secs_f32() / 0.24);
+        let p = ease_out(crate::services::settings::anim_secs(at.elapsed().as_secs_f32()) / 0.24);
         if p >= 1.0 {
             s.slide = None;
         } else {

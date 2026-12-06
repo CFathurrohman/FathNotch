@@ -102,6 +102,7 @@ pub fn draw(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str>) 
     let (top, body) = r.take_top(32.0, 8.0);
     switch(ui, s, top);
     match s.mode {
+        // Compact: fits the shared tab height without scrolling.
         Mode::Performance => performance(ui, s, body, go),
         Mode::Apps => apps(ui, s, body),
     }
@@ -192,7 +193,7 @@ fn graph_hover(ui: &mut Ui, r: Rect, count: usize, label: impl Fn(usize) -> Stri
     let ago = count - 1 - i;
     let text = format!("{}  ·  {}", label(i), if ago == 0 { "now".to_string() } else { format!("{ago}s ago") });
     let w = ui.measure(&text, 11.0, SEMIBOLD) + 16.0;
-    let bx = (x - w / 2.0).clamp(r.x, r.right() - w);
+    let bx = (x - w / 2.0).min(r.right() - w).max(r.x); // (never clamp(): the box can be wider than r)
     let b = Rect::new(bx, r.y - 2.0, w, 20.0);
     ui.fill(b, 6.0, t.surface2);
     ui.text(&text, b, 11.0, SEMIBOLD, t.text, Align::Center);
@@ -224,10 +225,11 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     let procs = s.data.lock().unwrap().procs.clone();
     let green = color(0x3DD68C, 1.0);
     let warm = color(0xF5A15A, 1.0);
-    let (top, bottom) = r.take_top(120.0, 8.0);
-    let cols = [0.34f32, 0.34, 0.16, 0.16];
+    // A short top row (CPU, GPU, RAM, temperatures) leaves the room below to the processes.
+    let (top, bottom) = r.take_top(70.0, 8.0);
+    let cols = [0.31f32, 0.31, 0.19, 0.19];
     let gap = 8.0;
-    let total_w = top.w - gap * 3.0;
+    let total_w = top.w - gap * (cols.len() - 1) as f32;
     let mut x = top.x;
     let mut cells = Vec::new();
     for f in cols {
@@ -239,19 +241,19 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     // ---- CPU: ring, name, clock; per-thread bars or (click) the last minute.
     let c = cells[0];
     let hov = card_bg(ui, c);
-    let inner = c.pad(14.0, 12.0, 14.0, 12.0);
-    ring(ui, inner.x + 20.0, inner.y + 20.0, 17.0, hw.cpu / 100.0, t.accent, 3.5);
-    ui.icon("Cpu", inner.x + 20.0, inner.y + 20.0, 14.0, t.text);
-    let tx = inner.x + 48.0;
-    ui.text("CPU", Rect::new(tx, inner.y + 1.0, 80.0, 20.0), 15.0, SEMIBOLD, t.text, Align::Left);
-    let ghz = if hw.mhz > 0 { format!(" · {:.2} GHz", hw.mhz as f32 / 1000.0) } else { String::new() };
+    let inner = c.pad(12.0, 8.0, 12.0, 8.0);
+    ring(ui, inner.x + 13.0, inner.y + 13.0, 12.0, hw.cpu / 100.0, t.accent, 3.0);
+    ui.icon("Cpu", inner.x + 13.0, inner.y + 13.0, 11.0, t.text);
+    let tx = inner.x + 32.0;
+    ui.text("CPU", Rect::new(tx, inner.y - 2.0, 80.0, 17.0), 13.5, SEMIBOLD, t.text, Align::Left);
+    let ghz = if hw.mhz > 0 { format!(" · {:.1} GHz", hw.mhz as f32 / 1000.0) } else { String::new() };
     // Temperature when something can read it (LibreHardwareMonitor, or a believable Windows sensor).
-    let temp = hw.cpu_temp.map_or(String::new(), |c| format!(" · {c:.0} °C"));
+    let temp = hw.cpu_temp.map_or(String::new(), |c| format!(" · {c:.0}°C"));
     let spec = format!("{}C {}T{ghz}{temp}", hw.cores, hw.logical);
-    ui.text(&spec, Rect::new(tx, inner.y + 21.0, inner.w - 48.0 - 58.0, 15.0), 11.0, REGULAR, t.subtext, Align::Left);
+    ui.text(&spec, Rect::new(tx, inner.y + 14.0, inner.w - 32.0 - 30.0, 14.0), 10.5, REGULAR, t.subtext, Align::Left);
     let pct = if ready { format!("{:.0}%", hw.cpu) } else { "–".into() };
-    ui.text(&pct, Rect::new(inner.right() - 56.0, inner.y - 1.0, 56.0, 22.0), 18.0, SEMIBOLD, t.text, Align::Right);
-    let area = Rect::new(inner.x, inner.y + 46.0, inner.w, inner.bottom() - inner.y - 46.0);
+    ui.text(&pct, Rect::new(inner.right() - 56.0, inner.y - 2.0, 56.0, 20.0), 16.0, SEMIBOLD, t.text, Align::Right);
+    let area = Rect::new(inner.x, inner.y + 32.0, inner.w, inner.bottom() - inner.y - 32.0);
     if s.cpu_history {
         let v: Vec<f32> = hw.cpu_history.iter().copied().collect();
         graph(ui, area, &v, 100.0, t.accent, true);
@@ -269,7 +271,7 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
             let i = (((ui.mouse().0 - area.x) / (bw + 3.0)) as usize).min(hw.threads.len() - 1);
             let text = format!("Thread {}: {:.0}%", i + 1, hw.threads[i]);
             let w = ui.measure(&text, 11.0, SEMIBOLD) + 16.0;
-            let bx = (area.x + i as f32 * (bw + 3.0) - w / 2.0).clamp(area.x, area.right() - w);
+            let bx = (area.x + i as f32 * (bw + 3.0) - w / 2.0).min(area.right() - w).max(area.x);
             let b = Rect::new(bx, area.y - 4.0, w, 20.0);
             ui.fill(b, 6.0, t.surface2);
             ui.text(&text, b, 11.0, SEMIBOLD, t.text, Align::Center);
@@ -283,45 +285,48 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     // ---- GPU: ring, name, temperature and video memory bars, the last minute on hover.
     let c = cells[1];
     let hov = card_bg(ui, c);
-    let inner = c.pad(14.0, 12.0, 14.0, 12.0);
+    let inner = c.pad(12.0, 8.0, 12.0, 8.0);
     if hw.gpus.is_empty() {
         ui.text("No GPU found", inner, 12.0, REGULAR, t.subtext, Align::Center);
     } else {
         let gi = s.gpu.min(hw.gpus.len() - 1);
         let g = &hw.gpus[gi];
-        ring(ui, inner.x + 20.0, inner.y + 20.0, 17.0, g.usage / 100.0, color(0x5AD1C8, 1.0), 3.5);
-        ui.icon("Monitor", inner.x + 20.0, inner.y + 20.0, 13.0, t.text);
-        let tx = inner.x + 48.0;
-        ui.text("GPU", Rect::new(tx, inner.y + 1.0, 40.0, 20.0), 15.0, SEMIBOLD, t.text, Align::Left);
+        ring(ui, inner.x + 13.0, inner.y + 13.0, 12.0, g.usage / 100.0, color(0x5AD1C8, 1.0), 3.0);
+        ui.icon("Monitor", inner.x + 13.0, inner.y + 13.0, 10.0, t.text);
+        let tx = inner.x + 32.0;
+        ui.text("GPU", Rect::new(tx, inner.y - 2.0, 36.0, 17.0), 13.5, SEMIBOLD, t.text, Align::Left);
         if hw.gpus.len() > 1 {
-            if let Some(n) = cycle_chip(ui, Rect::new(tx + 40.0, inner.y + 2.0, 32.0, 18.0), gi, hw.gpus.len()) {
+            if let Some(n) = cycle_chip(ui, Rect::new(tx + 36.0, inner.y - 1.0, 32.0, 16.0), gi, hw.gpus.len()) {
                 s.gpu = n;
             }
         }
-        ui.text(&g.name, Rect::new(tx, inner.y + 21.0, inner.w - 48.0 - 58.0, 15.0), 11.0, REGULAR, t.subtext, Align::Left);
-        ui.text(&format!("{:.0}%", g.usage), Rect::new(inner.right() - 56.0, inner.y - 1.0, 56.0, 22.0), 18.0, SEMIBOLD, t.text, Align::Right);
-        let area = Rect::new(inner.x, inner.y + 46.0, inner.w, inner.bottom() - inner.y - 46.0);
+        ui.text(&g.name, Rect::new(tx, inner.y + 14.0, inner.w - 32.0 - 50.0, 14.0), 10.5, REGULAR, t.subtext, Align::Left);
+        ui.text(&format!("{:.0}%", g.usage), Rect::new(inner.right() - 56.0, inner.y - 2.0, 56.0, 20.0), 16.0, SEMIBOLD, t.text, Align::Right);
+        let area = Rect::new(inner.x, inner.y + 32.0, inner.w, inner.bottom() - inner.y - 32.0);
         if hov {
             let v: Vec<f32> = g.history.iter().copied().collect();
             graph(ui, area, &v, 100.0, color(0x5AD1C8, 1.0), true);
             graph_hover(ui, area, v.len(), |i| format!("{:.0}%", v[i]));
         } else {
-            // Two bars: temperature (when the driver says) and video memory.
-            let mut y = area.y + 6.0;
-            let mut bar_row = |ui: &mut Ui, icon: &'static str, text: String, frac: f32, c: Color| {
-                ui.icon(icon, inner.x + 6.0, y + 7.0, 12.0, t.subtext);
-                ui.text(&text, Rect::new(inner.x + 18.0, y, 110.0, 15.0), 11.5, SEMIBOLD, t.text, Align::Left);
-                let b = Rect::new(inner.x + 130.0, y + 5.0, (inner.w - 130.0).max(20.0), 5.0);
-                ui.fill(b, 2.5, t.track);
-                ui.fill(Rect::new(b.x, b.y, (b.w * frac.clamp(0.0, 1.0)).max(5.0), b.h), 2.5, c);
-                y += 22.0;
-            };
+            // Temperature (when the driver says) and video memory, side by side on one line.
+            let mut items: Vec<(&'static str, String, f32, Color)> = Vec::new();
             if let Some(temp) = g.temp {
                 let c = if temp >= 80.0 { t.danger } else if temp >= 65.0 { warm } else { green };
-                bar_row(ui, "Sun", format!("{temp:.0} °C"), temp / 100.0, c);
+                items.push(("Sun", format!("{temp:.0} °C"), temp / 100.0, c));
             }
             if g.vram_total > 0 {
-                bar_row(ui, "Memory", format!("{} / {}", gb(g.vram_used), gb(g.vram_total)), g.vram_used as f32 / g.vram_total as f32, t.accent);
+                items.push(("Memory", format!("{} / {}", gb(g.vram_used), gb(g.vram_total)), g.vram_used as f32 / g.vram_total as f32, t.accent));
+            }
+            let n = items.len().max(1) as f32;
+            let cw = (area.w - 12.0 * (n - 1.0)) / n;
+            for (i, (icon, text, frac, c)) in items.into_iter().enumerate() {
+                let x = area.x + i as f32 * (cw + 12.0);
+                let y = area.cy() - 8.0;
+                ui.icon(icon, x + 6.0, y + 6.0, 11.0, t.subtext);
+                ui.text(&text, Rect::new(x + 16.0, y - 1.0, cw - 16.0, 14.0), 10.5, SEMIBOLD, t.text, Align::Left);
+                let b = Rect::new(x, y + 14.0, cw, 4.0);
+                ui.fill(b, 2.0, t.track);
+                ui.fill(Rect::new(b.x, b.y, (b.w * frac.clamp(0.0, 1.0)).max(4.0), b.h), 2.0, c);
             }
         }
     }
@@ -330,20 +335,23 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     let c = cells[2];
     let hov = card_bg(ui, c);
     let frac = if hw.ram_total > 0 { hw.ram_used as f32 / hw.ram_total as f32 } else { 0.0 };
-    let (cx, cy) = (c.cx(), c.y + 46.0);
+    // Ring on the left, name and amounts beside it (fits the short row).
+    let (cx, cy) = (c.x + 12.0 + 19.0, c.cy());
     if hov {
         let v: Vec<f32> = hw.ram_history.iter().copied().collect();
-        let area = Rect::new(c.x + 12.0, c.y + 14.0, c.w - 24.0, 62.0);
+        let area = Rect::new(c.x + 12.0, c.y + 8.0, c.w - 24.0, c.h - 16.0);
         graph(ui, area, &v, 100.0, color(0x8AB4FF, 1.0), true);
         graph_hover(ui, area, v.len(), |i| format!("{:.0}%", v[i]));
     } else {
-        ring(ui, cx, cy, 30.0, frac, color(0x8AB4FF, 1.0), 6.0);
-        ui.text(&format!("{:.0}%", frac * 100.0), Rect::new(cx - 30.0, cy - 11.0, 60.0, 22.0), 15.0, SEMIBOLD, t.text, Align::Center);
+        ring(ui, cx, cy, 19.0, frac, color(0x8AB4FF, 1.0), 4.5);
+        ui.text(&format!("{:.0}%", frac * 100.0), Rect::new(cx - 20.0, cy - 9.0, 40.0, 18.0), 10.5, SEMIBOLD, t.text, Align::Center);
+        let tx = cx + 26.0;
+        ui.text("RAM", Rect::new(tx, cy - 16.0, c.right() - tx - 8.0, 16.0), 12.5, SEMIBOLD, t.text, Align::Left);
+        let used = gb(hw.ram_used);
+        ui.text(&format!("{}/{}", used.trim_end_matches(" GB"), gb(hw.ram_total)), Rect::new(tx, cy + 1.0, c.right() - tx - 6.0, 14.0), 10.5, REGULAR, t.subtext, Align::Left);
     }
-    ui.text("RAM", Rect::new(c.x, c.y + 82.0, c.w, 15.0), 11.5, SEMIBOLD, t.text, Align::Center);
-    ui.text(&format!("{} / {}", gb(hw.ram_used), gb(hw.ram_total)), Rect::new(c.x + 4.0, c.y + 97.0, c.w - 8.0, 14.0), 10.5, REGULAR, t.subtext, Align::Center);
 
-    // ---- Drive ring, cycling through the fixed drives.
+    // ---- Disk space: ring of the space used, drive letter and used / total (cycles through fixed drives).
     let c = cells[3];
     card_bg(ui, c);
     if hw.disks.is_empty() {
@@ -351,39 +359,39 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     } else {
         let di = s.disk.min(hw.disks.len() - 1);
         let d = &hw.disks[di];
-        let frac = d.used as f32 / d.total.max(1) as f32;
-        let col = if frac >= 0.9 { t.danger } else { color(0xE5A8D6, 1.0) };
-        ring(ui, cx_of(c), c.y + 46.0, 30.0, frac, col, 6.0);
-        ui.text(&format!("{:.0}%", frac * 100.0), Rect::new(cx_of(c) - 30.0, c.y + 35.0, 60.0, 22.0), 15.0, SEMIBOLD, t.text, Align::Center);
+        let frac = if d.total > 0 { d.used as f32 / d.total as f32 } else { 0.0 };
+        let col = if frac >= 0.9 { t.danger } else { color(0xC9A7FF, 1.0) };
+        let (cx, cy) = (c.x + 12.0 + 19.0, c.cy());
+        ring(ui, cx, cy, 19.0, frac, col, 4.5);
+        ui.text(&format!("{:.0}%", frac * 100.0), Rect::new(cx - 20.0, cy - 9.0, 40.0, 18.0), 10.5, SEMIBOLD, t.text, Align::Center);
+        let tx = cx + 26.0;
         let label = format!("{}:", d.letter);
+        ui.text(&label, Rect::new(tx, cy - 16.0, 30.0, 16.0), 12.5, SEMIBOLD, t.text, Align::Left);
         if hw.disks.len() > 1 {
-            let lw = ui.measure(&label, 11.5, SEMIBOLD);
-            let total = lw + 6.0 + 30.0;
-            let lx = c.cx() - total / 2.0;
-            ui.text(&label, Rect::new(lx, c.y + 82.0, lw + 2.0, 15.0), 11.5, SEMIBOLD, t.text, Align::Left);
-            if let Some(n) = cycle_chip(ui, Rect::new(lx + lw + 6.0, c.y + 81.0, 30.0, 16.0), di, hw.disks.len()) {
+            let lw = ui.measure(&label, 12.5, SEMIBOLD);
+            if let Some(n) = cycle_chip(ui, Rect::new(tx + lw + 6.0, cy - 15.0, 30.0, 15.0), di, hw.disks.len()) {
                 s.disk = n;
             }
-        } else {
-            ui.text(&label, Rect::new(c.x, c.y + 82.0, c.w, 15.0), 11.5, SEMIBOLD, t.text, Align::Center);
         }
-        let free = format!("{} / {}", gb(d.used), gb(d.total));
-        ui.text(&free, Rect::new(c.x + 4.0, c.y + 97.0, c.w - 8.0, 14.0), 10.5, REGULAR, t.subtext, Align::Center);
+        // Whole GB: the card is narrow (165/319 GB).
+        let g = |b: u64| (b as f64 / (1u64 << 30) as f64).round() as u64;
+        ui.text(&format!("{}/{} GB", g(d.used), g(d.total)), Rect::new(tx, cy + 1.0, c.right() - tx - 6.0, 14.0), 10.5, REGULAR, t.subtext, Align::Left);
     }
 
-    // ---- Bottom: network graph and three small cards on the left, top processes on the right.
-    let (left, right) = bottom.take_left((bottom.w - gap) * 0.66, gap);
-    let (net, smalls) = left.take_top((left.h - gap) * 0.5, gap);
+    // ---- Bottom: a narrow network graph and a small card of three stats on the left, top processes (wide) on the right.
+    let (left, right) = bottom.take_left((bottom.w - gap) * 0.5, gap);
+    let (net, smalls) = left.take_left((left.w - gap) * 0.48, gap);
 
     let hov = card_bg(ui, net);
     let inner = net.pad(14.0, 10.0, 14.0, 10.0);
     ui.icon("Wifi", inner.x + 6.0, inner.y + 8.0, 13.0, t.accent);
     ui.text("Net", Rect::new(inner.x + 18.0, inner.y, 40.0, 16.0), 12.5, SEMIBOLD, t.text, Align::Left);
-    let rates = if ready { format!("↓ {}    ↑ {}", system::rate(hw.net_down), system::rate(hw.net_up)) } else { "–".into() };
-    ui.text(&rates, Rect::new(inner.x + 52.0, inner.y, inner.w - 130.0, 16.0), 11.5, REGULAR, t.subtext, Align::Left);
+    let rates = if ready { format!("↓ {}   ↑ {}", system::rate(hw.net_down), system::rate(hw.net_up)) } else { "–".into() };
+    // (A narrow card: the speeds get their own line under the title.)
+    ui.text(&rates, Rect::new(inner.x, inner.y + 17.0, inner.w, 15.0), 11.0, REGULAR, t.subtext, Align::Left);
     let peak = hw.net_history.iter().map(|(d, u)| (*d).max(*u)).max().unwrap_or(0).max(64 * 1024);
     ui.text(&system::rate(peak), Rect::new(inner.right() - 80.0, inner.y, 80.0, 16.0), 11.0, SEMIBOLD, t.accent, Align::Right);
-    let area = Rect::new(inner.x, inner.y + 22.0, inner.w, inner.h - 22.0);
+    let area = Rect::new(inner.x, inner.y + 36.0, inner.w, inner.h - 36.0);
     let down: Vec<f32> = hw.net_history.iter().map(|(d, _)| *d as f32).collect();
     let up: Vec<f32> = hw.net_history.iter().map(|(_, u)| *u as f32).collect();
     ui.g.line(area.x, area.bottom(), area.right(), area.bottom(), ui.c(t.track), 1.0);
@@ -394,45 +402,36 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
         graph_hover(ui, area, hist.len(), |i| format!("↓ {}  ↑ {}", system::rate(hist[i].0), system::rate(hist[i].1)));
     }
 
-    let small = smalls.columns(3, gap);
-    // Battery (or AC power).
-    let inner = small_card(ui, small[0], if hw.battery.map_or(true, |(_, p)| p) { "Bolt" } else { "BatteryFull" }, "Battery", green);
-    match hw.battery {
+    // Battery, ping and uptime: one compact card, a row each (icon, name, value).
+    let battery = match hw.battery {
         Some((pct, plugged)) => {
-            big_value(ui, inner, &format!("{pct}%"));
-            let text = if plugged {
-                if pct >= 99 { "Fully charged".to_string() } else { "Charging".to_string() }
+            let note = if plugged {
+                if pct >= 99 { "full" } else { "charging" }
             } else {
-                match hw.battery_secs {
-                    Some(secs) if secs > 0 => format!("{} h {} min left", secs / 3600, secs / 60 % 60),
-                    _ => "On battery".to_string(),
-                }
+                ""
             };
-            sub_value(ui, inner, &text);
+            if note.is_empty() { format!("{pct}%") } else { format!("{pct}% · {note}") }
         }
-        None => {
-            big_value(ui, inner, "AC");
-            sub_value(ui, inner, "No battery");
-        }
-    }
-    // Ping.
-    let inner = small_card(ui, small[1], "Wifi", "Ping", t.accent);
-    match hw.ping {
-        Some(ms) => {
-            big_value(ui, inner, &format!("{ms} ms"));
-            sub_value(ui, inner, "1.1.1.1");
-        }
-        None => {
-            big_value(ui, inner, "–");
-            sub_value(ui, inner, if ready { "No reply" } else { "1.1.1.1" });
-        }
-    }
-    // Uptime.
-    let inner = small_card(ui, small[2], "Clock", "Uptime", warm);
+        None => "AC".to_string(),
+    };
+    let ping = match hw.ping {
+        Some(ms) => format!("{ms} ms"),
+        None => if ready { "No reply".to_string() } else { "–".to_string() },
+    };
     let ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
     let (days, hours, mins) = (ms / 86_400_000, ms / 3_600_000 % 24, ms / 60_000 % 60);
-    big_value(ui, inner, &if days >= 1 { format!("{days}d {hours}h") } else { format!("{hours}h {mins}m") });
-    sub_value(ui, inner, "since start");
+    let uptime = if days >= 1 { format!("{days}d {hours}h") } else { format!("{hours}h {mins}m") };
+    let bat_icon = if hw.battery.map_or(true, |(_, p)| p) { "Bolt" } else { "BatteryFull" };
+    card_bg(ui, smalls);
+    let inner = smalls.pad(12.0, 8.0, 12.0, 8.0);
+    let rows = [(bat_icon, "Battery", battery, green), ("Wifi", "Ping", ping, t.accent), ("Clock", "Uptime", uptime, warm)];
+    let rh = inner.h / rows.len() as f32;
+    for (i, (icon, label, value, c)) in rows.iter().enumerate() {
+        let row = Rect::new(inner.x, inner.y + i as f32 * rh, inner.w, rh);
+        ui.icon(icon, row.x + 6.0, row.cy(), 12.0, *c);
+        ui.text(label, Rect::new(row.x + 18.0, row.y, 60.0, row.h), 11.0, SEMIBOLD, t.subtext, Align::Left);
+        ui.text(value, Rect::new(row.x + 66.0, row.y, row.w - 66.0, row.h), 12.0, SEMIBOLD, t.text, Align::Right);
+    }
 
     // Top processes, by CPU or memory; a click opens Apps sorted the same way.
     card_bg(ui, right);
@@ -457,14 +456,19 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     } else {
         list.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.mem.cmp(&a.mem)));
     }
-    let rows_top = inner.y + 28.0;
-    let row_h = 22.0;
+    let rows_top = inner.y + 26.0;
+    let row_h = 19.0;
+    // Wide card: two columns of rows, so more processes show at once.
+    let cols = if inner.w > 280.0 { 2 } else { 1 };
+    let col_gap = 14.0;
+    let col_w = (inner.w - col_gap * (cols - 1) as f32) / cols as f32;
     let n = (((inner.bottom() - rows_top) / row_h).floor() as usize).max(1);
     if list.is_empty() {
         ui.text("Reading…", Rect::new(inner.x, rows_top, inner.w, 20.0), 11.0, REGULAR, t.subtext, Align::Left);
     }
-    for (i, p) in list.iter().take(n).enumerate() {
-        let row = Rect::new(inner.x - 4.0, rows_top + i as f32 * row_h, inner.w + 8.0, row_h);
+    for (i, p) in list.iter().take(n * cols).enumerate() {
+        let (col, line) = (i / n, i % n);
+        let row = Rect::new(inner.x - 4.0 + col as f32 * (col_w + col_gap), rows_top + line as f32 * row_h, col_w + 8.0, row_h);
         if ui.hovered(row) {
             ui.fill(row, 6.0, t.surface2);
         }
@@ -489,26 +493,9 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     let _ = go;
 }
 
-fn cx_of(r: Rect) -> f32 {
-    r.cx()
-}
 
-fn small_card(ui: &mut Ui, r: Rect, icon: &'static str, label: &str, c: Color) -> Rect {
-    let t = ui.t;
-    card_bg(ui, r);
-    let inner = r.pad(12.0, 9.0, 12.0, 8.0);
-    ui.icon(icon, inner.x + 6.0, inner.y + 7.0, 12.0, c);
-    ui.text(label, Rect::new(inner.x + 18.0, inner.y, inner.w - 18.0, 15.0), 11.5, SEMIBOLD, t.subtext, Align::Left);
-    inner
-}
 
-fn big_value(ui: &mut Ui, inner: Rect, v: &str) {
-    ui.text(v, Rect::new(inner.x, inner.y + 16.0, inner.w, 26.0), 19.0, SEMIBOLD, ui.t.text, Align::Left);
-}
 
-fn sub_value(ui: &mut Ui, inner: Rect, v: &str) {
-    ui.text(v, Rect::new(inner.x, inner.y + 42.0, inner.w, 14.0), 10.5, REGULAR, ui.t.subtext, Align::Left);
-}
 
 // ------------------------------------------------------------------ apps
 

@@ -54,13 +54,6 @@ fn clock() -> f32 {
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
 }
 
-/// A surface with a little of the accent in it.
-fn tint(ui: &Ui, amount: f32) -> Color {
-    let t = ui.t;
-    let mut c = mix(t.surface, t.accent, amount);
-    c.a = t.surface.a.max(0.9);
-    c
-}
 
 pub fn draw(ui: &mut Ui, s: &mut State, r: Rect, _go: &mut Option<&'static str>) {
     let snap = phone::snapshot();
@@ -230,8 +223,8 @@ fn on_state(ui: &mut Ui, s: &mut State, snap: &Snapshot, r: Rect) {
 
 fn qr_panel(ui: &mut Ui, s: &mut State, snap: &Snapshot, r: Rect) {
     let t = ui.t;
-    ui.fill(r, 16.0, tint(ui, 0.12));
-    ui.g.stroke_round(r.inset(0.5, 0.5).d2d(), 15.5, ui.c(with_alpha(t.accent, 0.28)), 1.0);
+    // The same card as its neighbours (To phone, Activity): one surface, no accent tint or outline.
+    ui.card(r, 16.0);
     let inner = r.inset(10.0, 10.0);
     let Some(url) = snap.web_url.clone() else {
         ui.icon("Wifi", inner.cx(), inner.cy() - 22.0, 22.0, t.accent);
@@ -247,7 +240,7 @@ fn qr_panel(ui: &mut Ui, s: &mut State, snap: &Snapshot, r: Rect) {
         s.qr = qr::encode(url.as_bytes());
         s.qr_for = Some(url.clone());
     }
-    // The white code in an accent ring (up to 124, smaller in a short panel), "Scan with your phone", the
+    // The white code on a plain white tile (up to 124, smaller in a short panel), "Scan with your phone", the
     // address chip when it fits; the steps when tall.
     let steps = r.h >= 340.0;
     let steps_h = if steps { 16.0 + 1.0 + 12.0 + lh(10.0) + 8.0 + 3.0 * 26.0 } else { 0.0 };
@@ -257,7 +250,7 @@ fn qr_panel(ui: &mut Ui, s: &mut State, snap: &Snapshot, r: Rect) {
     let h = ring_side + caption + if addr { 26.0 } else { 0.0 } + steps_h;
     let mut y = inner.y + ((inner.h - h) / 2.0).max(0.0);
     let ring = Rect::new((inner.cx() - ring_side / 2.0).round(), y, ring_side, ring_side);
-    ui.fill(ring, 14.0, t.accent);
+    ui.fill(ring, 14.0, color(0xFFFFFF, 1.0));
     let sq = ring.inset(4.0, 4.0);
     ui.fill(sq, 11.0, color(0xFFFFFF, 1.0));
     if let Some(q) = &s.qr {
@@ -295,8 +288,8 @@ fn qr_panel(ui: &mut Ui, s: &mut State, snap: &Snapshot, r: Rect) {
         let authority = url.split("://").nth(1).and_then(|x| x.split('/').next()).unwrap_or("").to_string();
         let aw = (ui.measure(&authority, 10.0, MEDIUM).ceil() + 16.0).min(inner.w);
         let ar = Rect::new(inner.cx() - aw / 2.0, y, aw, 20.0);
-        ui.fill(ar, 10.0, t.accent_soft);
-        ui.text(&authority, ar, 10.0, MEDIUM, t.accent, Align::Center);
+        ui.fill(ar, 10.0, t.surface2);
+        ui.text(&authority, ar, 10.0, MEDIUM, t.subtext, Align::Center);
         y += 20.0;
     }
     if steps {

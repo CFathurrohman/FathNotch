@@ -19,6 +19,12 @@ impl Spring {
         self.value != self.target || self.velocity != 0.0
     }
 
+    /// Jumps to the target (Animations: Off).
+    pub fn snap(&mut self) {
+        self.value = self.target;
+        self.velocity = 0.0;
+    }
+
     /// Advances by `dt` seconds in small sub-steps (stable on slow frames). Returns true while moving.
     pub fn step(&mut self, dt: f32) -> bool {
         if !self.moving() {

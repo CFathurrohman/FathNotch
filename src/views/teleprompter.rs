@@ -258,7 +258,7 @@ fn prompt(ui: &mut Ui, s: &mut State, stage: Rect) {
     // Input: click toggles, wheel nudges, Space toggles.
     if ui.input.wheel != 0.0 && stage.contains(ui.mouse()) {
         s.nudge -= ui.input.wheel * 48.0;
-        s.nudge = s.nudge.clamp(-s.offset, end - s.offset);
+        s.nudge = s.nudge.min(end - s.offset).max(-s.offset);
         ui.input.wheel = 0.0;
         ui.animate = true;
     }

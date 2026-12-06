@@ -126,7 +126,6 @@ fn delete_note(ui: &mut Ui, s: &mut State, nid: &str) {
 }
 
 pub fn draw(ui: &mut Ui, s: &mut State, r: Rect, _go: &mut Option<&'static str>) {
-    let t = ui.t;
     // Select the last note (or make one) the first time.
     if s.current.as_ref().map_or(true, |c| notes::get(c).is_none()) {
         let mut list = notes::all();
@@ -149,9 +148,6 @@ pub fn draw(ui: &mut Ui, s: &mut State, r: Rect, _go: &mut Option<&'static str>)
     let (left, rest) = area.take_left(196.0, 12.0);
     note_list(ui, s, left);
     editor_card(ui, s, rest);
-
-    // Grab handle (the panel height is fixed in this build; it is drawn for the look).
-    ui.fill(Rect::new(r.cx() - 22.0, r.bottom() - 2.0, 44.0, 4.0), 2.0, t.track);
 }
 
 fn note_list(ui: &mut Ui, s: &mut State, r: Rect) {

@@ -90,8 +90,9 @@ pub fn build(scheme_id: &str, accent_id: &str, glass: bool, glass_strength: f64)
     // Tint: lower shows more of what's behind, higher keeps text easier to read (both glass kinds).
     // Glass (live GPU blur) is clearer still: what's behind moves with it, so less tint reads as glass.
     let live = frosted && settings::shared().live_glass;
-    let pane = if live { 0.18 + 0.32 * k } else if frosted { 0.22 + 0.33 * k } else if glass { 0.42 + 0.4 * k } else { 1.0 };
-    let pill = if live { 0.12 + 0.43 * k } else if frosted { 0.2 + 0.45 * k } else if glass { 0.5 + 0.38 * k } else { 1.0 };
+    // (Glass's own tint, dimming and rim light are in its shader, glassgpu.rs; the pill adds only a breath.)
+    let pane = if live { 0.12 + 0.3 * k } else if frosted { 0.22 + 0.33 * k } else if glass { 0.42 + 0.4 * k } else { 1.0 };
+    let pill = if live { 0.06 * k } else if frosted { 0.2 + 0.45 * k } else if glass { 0.5 + 0.38 * k } else { 1.0 };
     let text = color(sc.text, 1.0);
     let t = Theme {
         pill: color(sc.pill, pill),
@@ -107,7 +108,107 @@ pub fn build(scheme_id: &str, accent_id: &str, glass: bool, glass_strength: f64)
         accent_soft: color(acc, 0.19),
         danger: color(if sc.light { 0xD7362B } else { 0xFF453A }, 1.0),
     };
-    t.with_accent(acc)
+    let mut t = t.with_accent(acc);
+    // Glass: over a bright backdrop the glass turns light with dark text, over a dark one dark with light
+    // text (RustyFiles' approach), whatever the scheme; eased, see `tone_mix`.
+    if live {
+        let flip = (tone_mix() - if sc.light { 1.0 } else { 0.0 }).abs();
+        if flip > 0.001 {
+            t = toward(&t, !sc.light, flip);
+        }
+    }
+    // Frosted / Glass: mid greys (secondary text, idle and tab icons) sink into a busy backdrop, so they
+    // sit close to the main text colour here (white on dark glass); only a touch softer.
+    if frosted {
+        t.subtext = crate::gfx::mix(t.subtext, t.text, 0.8);
+    }
+    t
+}
+
+/// `t` moved by `f` (0..1) toward a plain light (dark text) or dark (light text) palette. Glass colours keep
+/// their see-through alpha; only their colour changes.
+fn toward(t: &Theme, light: bool, f: f32) -> Theme {
+    use crate::gfx::mix;
+    let keep_a = |from: crate::gfx::Color, rgb: u32| with_alpha(mix(from, color(rgb, from.a), f), from.a);
+    let lum = |c: crate::gfx::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let (pill, surface, surface2, text, subtext, ink) = if light {
+        (0xFFFFFF, 0xFFFFFF, 0xF2F2F5, 0x111114, 0x5A5D66, 0x000000)
+    } else {
+        (0x000000, 0x1B1D21, 0x26292E, 0xF2F3F5, 0x8D929B, 0xFFFFFF)
+    };
+    // A white accent can't show on light glass (nor a black one on dark): it becomes the text colour.
+    let lost = if light { lum(t.accent) > 0.8 } else { lum(t.accent) < 0.2 };
+    let accent = if lost { mix(t.accent, color(text, 1.0), f) } else { t.accent };
+    let on_accent = if lost { mix(t.on_accent, color(if light { 0xFFFFFF } else { 0x0B0E17 }, 1.0), f) } else { t.on_accent };
+    Theme {
+        pill: keep_a(t.pill, pill),
+        surface: keep_a(t.surface, surface),
+        surface2: keep_a(t.surface2, surface2),
+        hover: mix(t.hover, color(ink, if light { 0.07 } else { 0.08 }), f),
+        stroke: mix(t.stroke, color(ink, if light { 0.12 } else { 0.08 }), f),
+        track: mix(t.track, color(ink, if light { 0.14 } else { 0.18 }), f),
+        text: mix(t.text, color(text, 1.0), f),
+        subtext: mix(t.subtext, color(subtext, 1.0), f),
+        accent,
+        on_accent,
+        accent_soft: with_alpha(accent, t.accent_soft.a),
+        danger: mix(t.danger, color(if light { 0xD7362B } else { 0xFF453A }, 1.0), f),
+    }
+}
+
+/// Glass text tone (RustyFiles' dock/tone.rs rule): light glass with dark text once the backdrop is brighter
+/// than 0.58, back to dark glass with light text below 0.46 (between the two it stays, so it never
+/// flickers), eased over 300 ms. Without a measurement (Glass off or not started) the scheme decides.
+struct Tone {
+    light: bool,
+    from: f32,
+    at: Option<std::time::Instant>,
+}
+
+static TONE: std::sync::Mutex<Option<Tone>> = std::sync::Mutex::new(None);
+const TO_DARK_TEXT_ABOVE: f32 = 0.58;
+const TO_LIGHT_TEXT_BELOW: f32 = 0.46;
+const TONE_SECS: f32 = 0.3;
+
+fn tone_value(t: &Tone) -> f32 {
+    let to = if t.light { 1.0 } else { 0.0 };
+    let Some(at) = t.at else { return to };
+    let k = (settings::anim_secs(at.elapsed().as_secs_f32()) / TONE_SECS).clamp(0.0, 1.0);
+    let e = k * k * (3.0 - 2.0 * k);
+    t.from + (to - t.from) * e
+}
+
+/// Feeds the brightness behind the glass (`None`: not known) for a scheme that is light or dark.
+pub fn tone_feed(luma: Option<f32>, scheme_light: bool) {
+    let mut g = TONE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = g.get_or_insert(Tone { light: scheme_light, from: 0.0, at: None });
+    let want = match luma {
+        Some(l) if l.is_finite() => {
+            if t.light {
+                l > TO_LIGHT_TEXT_BELOW
+            } else {
+                l > TO_DARK_TEXT_ABOVE
+            }
+        }
+        _ => scheme_light,
+    };
+    if want != t.light {
+        t.from = tone_value(t);
+        t.light = want;
+        t.at = Some(std::time::Instant::now());
+    }
+}
+
+/// 0 = dark glass with light text, 1 = light glass with dark text.
+pub fn tone_mix() -> f32 {
+    let g = TONE.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().map_or_else(|| if scheme(&settings::shared().theme_scheme).light { 1.0 } else { 0.0 }, tone_value)
+}
+
+/// True while the tone is still easing (keep drawing frames).
+pub fn tone_easing() -> bool {
+    let g = TONE.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().is_some_and(|t| t.at.is_some_and(|at| settings::anim_secs(at.elapsed().as_secs_f32()) < TONE_SECS))
 }
 
 pub fn current() -> Theme {

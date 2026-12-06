@@ -249,7 +249,7 @@ fn arc(ui: &mut Ui, s: &mut State, r: Rect, line: &[Slot], today: [f64; 6], now:
     ui.icon("Moon", r.x + 7.5, baseline + 10.5, 11.0, with_alpha(t.subtext, 0.6));
     ui.alpha = base;
 
-    let sun_x = x_of(now.clamp(line[0].1, line[SLOTS - 1].1));
+    let sun_x = x_of(now.min(line[SLOTS - 1].1).max(line[0].1));
 
     // The path, drawn in from the left on opening; the travelled part brighter.
     let x0 = x_of(line[0].1);
