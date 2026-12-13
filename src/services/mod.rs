@@ -31,3 +31,5 @@ pub mod awake;
 pub mod updater;
 pub mod hwmon;
 pub mod cputemp;
+pub mod sensors;
+pub mod memory;

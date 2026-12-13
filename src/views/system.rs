@@ -227,7 +227,7 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     let warm = color(0xF5A15A, 1.0);
     // A short top row (CPU, GPU, RAM, temperatures) leaves the room below to the processes.
     let (top, bottom) = r.take_top(70.0, 8.0);
-    let cols = [0.31f32, 0.31, 0.19, 0.19];
+    let cols = [0.29f32, 0.29, 0.23, 0.19]; // RAM a little wider: room for its Boost button
     let gap = 8.0;
     let total_w = top.w - gap * (cols.len() - 1) as f32;
     let mut x = top.x;
@@ -246,10 +246,10 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     ui.icon("Cpu", inner.x + 13.0, inner.y + 13.0, 11.0, t.text);
     let tx = inner.x + 32.0;
     ui.text("CPU", Rect::new(tx, inner.y - 2.0, 80.0, 17.0), 13.5, SEMIBOLD, t.text, Align::Left);
-    let ghz = if hw.mhz > 0 { format!(" · {:.1} GHz", hw.mhz as f32 / 1000.0) } else { String::new() };
+    let ghz = if hw.mhz > 0 { format!(" · {:.1}GHz", hw.mhz as f32 / 1000.0) } else { String::new() };
     // Temperature when something can read it (LibreHardwareMonitor, or a believable Windows sensor).
     let temp = hw.cpu_temp.map_or(String::new(), |c| format!(" · {c:.0}°C"));
-    let spec = format!("{}C {}T{ghz}{temp}", hw.cores, hw.logical);
+    let spec = format!("{}C/{}T{ghz}{temp}", hw.cores, hw.logical);
     ui.text(&spec, Rect::new(tx, inner.y + 14.0, inner.w - 32.0 - 30.0, 14.0), 10.5, REGULAR, t.subtext, Align::Left);
     let pct = if ready { format!("{:.0}%", hw.cpu) } else { "–".into() };
     ui.text(&pct, Rect::new(inner.right() - 56.0, inner.y - 2.0, 56.0, 20.0), 16.0, SEMIBOLD, t.text, Align::Right);
@@ -315,7 +315,7 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
                 items.push(("Sun", format!("{temp:.0} °C"), temp / 100.0, c));
             }
             if g.vram_total > 0 {
-                items.push(("Memory", format!("{} / {}", gb(g.vram_used), gb(g.vram_total)), g.vram_used as f32 / g.vram_total as f32, t.accent));
+                items.push(("Memory", format!("{}/{}", gb(g.vram_used).trim_end_matches(" GB"), gb(g.vram_total)), g.vram_used as f32 / g.vram_total as f32, t.accent));
             }
             let n = items.len().max(1) as f32;
             let cw = (area.w - 12.0 * (n - 1.0)) / n;
@@ -337,7 +337,9 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
     let frac = if hw.ram_total > 0 { hw.ram_used as f32 / hw.ram_total as f32 } else { 0.0 };
     // Ring on the left, name and amounts beside it (fits the short row).
     let (cx, cy) = (c.x + 12.0 + 19.0, c.cy());
-    if hov {
+    // (A boost's result shows even under the mouse; otherwise hovering shows the last minute.)
+    let boosting = { let (b, r) = crate::services::memory::status(); b || r.is_some() };
+    if hov && !boosting {
         let v: Vec<f32> = hw.ram_history.iter().copied().collect();
         let area = Rect::new(c.x + 12.0, c.y + 8.0, c.w - 24.0, c.h - 16.0);
         graph(ui, area, &v, 100.0, color(0x8AB4FF, 1.0), true);
@@ -346,9 +348,31 @@ fn performance(ui: &mut Ui, s: &mut State, r: Rect, go: &mut Option<&'static str
         ring(ui, cx, cy, 19.0, frac, color(0x8AB4FF, 1.0), 4.5);
         ui.text(&format!("{:.0}%", frac * 100.0), Rect::new(cx - 20.0, cy - 9.0, 40.0, 18.0), 10.5, SEMIBOLD, t.text, Align::Center);
         let tx = cx + 26.0;
-        ui.text("RAM", Rect::new(tx, cy - 16.0, c.right() - tx - 8.0, 16.0), 12.5, SEMIBOLD, t.text, Align::Left);
-        let used = gb(hw.ram_used);
-        ui.text(&format!("{}/{}", used.trim_end_matches(" GB"), gb(hw.ram_total)), Rect::new(tx, cy + 1.0, c.right() - tx - 6.0, 14.0), 10.5, REGULAR, t.subtext, Align::Left);
+        ui.text("RAM", Rect::new(tx, cy - 16.0, c.right() - tx - 48.0, 16.0), 12.5, SEMIBOLD, t.text, Align::Left);
+        // After a boost: how much came back, for a few seconds.
+        match crate::services::memory::status() {
+            (true, _) => ui.text("Freeing…", Rect::new(tx, cy + 1.0, c.right() - tx - 48.0, 14.0), 10.5, SEMIBOLD, t.accent, Align::Left),
+            (false, Some(b)) => ui.text(&format!("Freed {}", mem_text(b)), Rect::new(tx, cy + 1.0, c.right() - tx - 48.0, 14.0), 10.5, SEMIBOLD, green, Align::Left),
+            _ => {
+                let used = gb(hw.ram_used);
+                ui.text(&format!("{}/{}", used.trim_end_matches(" GB"), gb(hw.ram_total)), Rect::new(tx, cy + 1.0, c.right() - tx - 48.0, 14.0), 10.5, REGULAR, t.subtext, Align::Left);
+            }
+        }
+    }
+    // Boost: a small button in the corner frees memory apps aren't using (services/memory.rs).
+    let btn = Rect::new(c.right() - 10.0 - 34.0, c.cy() - 17.0, 34.0, 34.0);
+    let busy = crate::services::memory::status().0;
+    let over = ui.hovered(btn);
+    let blue = color(0x8AB4FF, 1.0);
+    ui.fill(btn, 17.0, if over && !busy { with_alpha(blue, 0.32) } else { with_alpha(blue, 0.18) });
+    ui.icon("Bolt", btn.cx(), btn.cy(), 16.0, if busy { t.subtext } else { blue });
+    if over && !busy {
+        let tip = Rect::new(btn.right() - 96.0, btn.bottom() + 4.0, 96.0, 20.0);
+        ui.fill(tip, 6.0, t.surface2);
+        ui.text("Free up memory", tip, 10.5, SEMIBOLD, t.text, Align::Center);
+    }
+    if ui.clicked(btn) && !busy {
+        crate::services::memory::boost();
     }
 
     // ---- Disk space: ring of the space used, drive letter and used / total (cycles through fixed drives).

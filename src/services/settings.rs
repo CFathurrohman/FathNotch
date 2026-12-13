@@ -450,7 +450,7 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "FathNotch";
 
 /// Where FathNotch lives once installed: %LOCALAPPDATA%\Programs\FathNotch\FathNotch.exe.
-fn installed_exe() -> Option<std::path::PathBuf> {
+pub(crate) fn installed_exe() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("FathNotch").join("FathNotch.exe"))
 }
 
@@ -472,6 +472,49 @@ fn install_self() {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::copy(&me, &target);
+    }
+}
+
+/// A real install (not a dev build): the copy in the install folder, and a Start menu shortcut to it, so
+/// FathNotch can always be found in Search and started again after it was closed.
+pub fn ensure_installed() {
+    install_self();
+    start_menu_shortcut();
+}
+
+/// %APPDATA%\Microsoft\Windows\Start Menu\Programs\FathNotch.lnk → the installed copy (made or repaired).
+fn start_menu_shortcut() {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    let Some(exe) = installed_exe().filter(|p| p.exists()) else { return };
+    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let lnk = std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\FathNotch.lnk");
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return };
+        // Already there and pointing at the installed copy: nothing to do.
+        if lnk.exists() {
+            if let Ok(file) = link.cast::<IPersistFile>() {
+                if file.Load(&HSTRING::from(lnk.as_os_str()), windows::Win32::System::Com::STGM_READ).is_ok() {
+                    let mut buf = [0u16; 520];
+                    if link.GetPath(&mut buf, std::ptr::null_mut(), 0).is_ok() {
+                        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                        if String::from_utf16_lossy(&buf[..n]).eq_ignore_ascii_case(&exe.to_string_lossy()) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let _ = link.SetPath(&HSTRING::from(exe.as_os_str()));
+        if let Some(dir) = exe.parent() {
+            let _ = link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()));
+        }
+        let _ = link.SetDescription(&HSTRING::from("A light dynamic island for Windows"));
+        let _ = link.SetIconLocation(&HSTRING::from(exe.as_os_str()), 0);
+        if let Ok(file) = link.cast::<IPersistFile>() {
+            let _ = file.Save(&HSTRING::from(lnk.as_os_str()), true);
+        }
     }
 }
 

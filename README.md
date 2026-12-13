@@ -45,15 +45,17 @@
   | Calendar | Month and day views, local events, .ics subscriptions, dated to-dos |
   | Timers | Pomodoro, countdown, stopwatch |
   | Prayer | Locally computed prayer times with alerts |
-  | Hardware | CPU (per-thread, clock, temperature), GPU, RAM, disk space, network, battery, ping, top processes, apps with end task |
+  | Hardware | CPU (per-thread, clock, temperature), GPU, RAM with a one-click memory boost, disk space, network, battery, ping, top processes, apps with end task |
   | Weather, Notes, Notifications, Emoji, Shortcuts, Teleprompter | |
 
 - **Themes**: 17 color schemes (dark and light), 16 accents, and four materials: Solid, Translucent,
   Frosted (a blurred picture of what's behind) and Glass (a live, GPU-blurred liquid-glass look that bends
   the backdrop at its edge and turns light with dark text over bright backgrounds). Animation speed from
   Off to Slow.
-- **CPU temperature** on any PC: Settings → General → CPU temperature → Set up installs LibreHardwareMonitor
-  for you (one administrator prompt, no winget needed).
+- **CPU temperature** on any PC: Settings → General → CPU temperature → Set up reads it straight from the
+  processor, the way [Argus](https://github.com/Ray-lea/Argus) does: the signed PawnIO driver and its modules,
+  and a small helper with no window that starts at sign-in (one administrator prompt, no extra apps).
+- **Always findable**: FathNotch puts itself in the Start menu, so Search can start it again after it was closed.
 - **Private**: everything stays on your PC. Data lives in `%LOCALAPPDATA%\FathNotch`, secrets are
   protected with Windows DPAPI, and the phone link only works on your local network.
 

@@ -1,10 +1,9 @@
-//! Settings → General → "CPU temperature: Set up". Windows doesn't give apps the CPU's temperature (most
-//! Intel and many AMD chips report it only through a kernel driver), so this installs LibreHardwareMonitor
-//! (free, open source) and its signed PawnIO driver straight from their official GitHub releases (winget
-//! only as a fallback, so it works on any Windows 10/11 PC), sets it to start hidden in the tray with
-//! its web server on this PC only (127.0.0.1:8085, which FathNotch reads), and registers it to start at
-//! sign-in with full rights (as its own "Run on Windows startup" does), so there's one administrator
-//! prompt now and none later. It all runs in one elevated PowerShell script.
+//! Settings → General → "CPU temperature: Set up". Windows doesn't give apps the CPU's temperature (it sits in
+//! processor registers only a kernel driver can read), so this sets up FathNotch's own sensor helper the way
+//! Argus does it: the signed PawnIO driver and PawnIO's signed modules from their official GitHub releases,
+//! FathNotch copied to Program Files with the modules beside it, and a sign-in task that starts it with
+//! full rights as `FathNotch.exe --sensors` (services/sensors.rs). One administrator prompt now, none later;
+//! it all runs in one elevated PowerShell script.
 
 use std::sync::Mutex;
 
@@ -14,7 +13,7 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-use crate::services::hwmon::LHM_PORT;
+
 
 static STATUS: Mutex<(bool, String)> = Mutex::new((false, String::new()));
 
@@ -28,66 +27,53 @@ fn set(busy: bool, text: impl Into<String>) {
     crate::services::settings::update(|_| {}); // redraw Settings
 }
 
-const SCRIPT: &str = r#"param([string]$User, [string]$Result, [int]$Port)
+const SCRIPT: &str = r#"param([string]$User, [string]$Result, [string]$Exe)
 function Done($msg) { Set-Content -Path $Result -Value $msg -Encoding UTF8; exit }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
 $tmp = Join-Path $env:TEMP 'fathnotch-cputemp'
 New-Item -ItemType Directory -Force $tmp | Out-Null
-$dest = Join-Path $env:ProgramFiles 'LibreHardwareMonitor'
+$dest = Join-Path $env:ProgramFiles 'FathNotch'
 function Get-File($url, $out) { try { Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -TimeoutSec 300; return (Test-Path $out) } catch { return $false } }
-# 1. PawnIO: the signed driver LibreHardwareMonitor reads the CPU with (from its official GitHub releases).
+# 1. PawnIO: the signed driver that reads the processor's sensors (its official GitHub releases; winget as a fallback).
+#    Already installed (by LibreHardwareMonitor, an earlier setup...): keep it.
 $pawn = Join-Path $tmp 'PawnIO_setup.exe'
-if (Get-File 'https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe' $pawn) {
+if (Get-Service PawnIO -ErrorAction SilentlyContinue) {
+  Start-Service PawnIO -ErrorAction SilentlyContinue
+} elseif (Get-File 'https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe' $pawn) {
   $p = Start-Process -FilePath $pawn -ArgumentList '-install', '-silent' -Wait -PassThru
-  if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Done "error: PawnIO didn't install (code $($p.ExitCode))." }
-}
-# 2. LibreHardwareMonitor (portable zip from its official GitHub releases) into Program Files.
-$zip = Join-Path $tmp 'LibreHardwareMonitor.zip'
-$got = Get-File 'https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest/download/LibreHardwareMonitor.zip' $zip
-if ($got) {
-  Get-Process LibreHardwareMonitor -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Sleep -Milliseconds 500
-  Expand-Archive -Path $zip -DestinationPath $dest -Force
-  Get-ChildItem $dest -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
-}
-# Without the download (blocked, offline mirror…), winget is the fallback when the PC has it.
-if (-not $got) {
+  # 0 ok, 3010 ok (restart later), 183 / 1638: already installed.
+  if (@(0, 3010, 183, 1638) -notcontains $p.ExitCode) { Done "error: PawnIO didn't install (code $($p.ExitCode))." }
+} else {
   $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
-  if (-not $winget) { $winget = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe' }
-  if (Test-Path $winget) {
-    & $winget install --id namazso.PawnIO -e --silent --accept-source-agreements --accept-package-agreements --disable-interactivity | Out-Null
-    & $winget install --id LibreHardwareMonitor.LibreHardwareMonitor -e --silent --accept-source-agreements --accept-package-agreements --disable-interactivity | Out-Null
-  }
+  if ($winget) { & $winget install --id namazso.PawnIO -e --silent --accept-source-agreements --accept-package-agreements --disable-interactivity | Out-Null }
+  else { Done "error: couldn't download PawnIO. Check the internet connection and try again." }
 }
+# 2. PawnIO's signed modules (namazso/PawnIO.Modules, LGPL-2.1): the latest release, else a known one.
+$zip = Join-Path $tmp 'modules.zip'
+$url = $null
+try { $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/namazso/PawnIO.Modules/releases/latest' -Headers @{ 'User-Agent' = 'FathNotch' } -TimeoutSec 30; $url = ($rel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1).browser_download_url } catch {}
+if (-not $url -or -not (Get-File $url $zip)) {
+  if (-not (Get-File 'https://github.com/namazso/PawnIO.Modules/releases/download/0.2.12/release_0_2_12.zip' $zip)) { Done "error: couldn't download PawnIO's modules. Check the internet connection and try again." }
+}
+# 3. The helper: FathNotch itself in Program Files (only administrators can change it there), modules beside it.
+Get-Process FathNotch -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dest\*" } | Stop-Process -Force
+Start-Sleep -Milliseconds 400
+New-Item -ItemType Directory -Force (Join-Path $dest 'pawnio') | Out-Null
+Copy-Item -LiteralPath $Exe -Destination (Join-Path $dest 'FathNotch.exe') -Force
+Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'modules') -Force
+Copy-Item (Join-Path $tmp 'modules\*') (Join-Path $dest 'pawnio') -Recurse -Force
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-$roots = @($dest, "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "$env:ProgramFiles\WinGet\Packages", "${env:ProgramFiles(x86)}\WinGet\Packages")
-$exe = Get-ChildItem -Path $roots -Filter LibreHardwareMonitor.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $exe) { Done "error: couldn't download LibreHardwareMonitor. Check the internet connection and try again." }
-# Its settings: start hidden in the tray, web server on this PC only.
-$cfg = [IO.Path]::ChangeExtension($exe.FullName, '.config')
-$xml = New-Object xml
-if (Test-Path $cfg) { try { $xml.Load($cfg) } catch { $xml = New-Object xml } }
-if (-not $xml.DocumentElement) { $xml.LoadXml('<?xml version="1.0" encoding="utf-8"?><configuration><appSettings /></configuration>') }
-$app = $xml.DocumentElement.SelectSingleNode('appSettings')
-if (-not $app) { $app = $xml.CreateElement('appSettings'); $xml.DocumentElement.AppendChild($app) | Out-Null }
-$want = @{ startMinMenuItem = 'true'; minTrayMenuItem = 'true'; minCloseMenuItem = 'true'; runWebServerMenuItem = 'true'; listenerIp = '127.0.0.1'; listenerPort = "$Port" }
-foreach ($k in $want.Keys) {
-  $n = $app.SelectSingleNode("add[@key='$k']")
-  if (-not $n) { $n = $xml.CreateElement('add'); $n.SetAttribute('key', $k); $app.AppendChild($n) | Out-Null }
-  $n.SetAttribute('value', $want[$k])
-}
-$xml.Save($cfg)
-# Start at sign-in with full rights, no prompt (the same task LibreHardwareMonitor's own option makes).
-$action = New-ScheduledTaskAction -Execute $exe.FullName
+if (-not (Test-Path (Join-Path $dest 'pawnio\IntelMSR.bin'))) { Done "error: PawnIO's modules are missing after the download." }
+# 4. Start it at sign-in with full rights, without a prompt; and now.
+$helper = Join-Path $dest 'FathNotch.exe'
+$action = New-ScheduledTaskAction -Execute $helper -Argument '--sensors'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
 $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName 'LibreHardwareMonitor' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-Get-Process LibreHardwareMonitor -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 500
-Start-ScheduledTask -TaskName 'LibreHardwareMonitor'
-Done "ok: $($exe.FullName)"
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 7
+Register-ScheduledTask -TaskName 'FathNotch Sensors' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName 'FathNotch Sensors'
+Done "ok: $helper"
 "#;
 
 /// Runs the setup on a background thread (Windows shows one administrator prompt).
@@ -117,12 +103,14 @@ fn run() -> Result<String, String> {
         (_, Ok(u)) => u,
         _ => return Err("Couldn't tell who is signed in.".into()),
     };
+    // The helper is a copy of this very build (the installed one when there is one).
+    let exe = crate::services::settings::installed_exe().filter(|p| p.exists()).or_else(|| std::env::current_exe().ok()).ok_or("Couldn't find FathNotch.exe.")?;
     let params = format!(
-        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\" -User \"{}\" -Result \"{}\" -Port {}",
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\" -User \"{}\" -Result \"{}\" -Exe \"{}\"",
         script.display(),
         user,
         result.display(),
-        LHM_PORT
+        exe.display()
     );
     let (verb, file, params) = (HSTRING::from("runas"), HSTRING::from("powershell.exe"), HSTRING::from(params));
     let mut info = SHELLEXECUTEINFOW {
@@ -139,7 +127,7 @@ fn run() -> Result<String, String> {
             return Err("Cancelled: the administrator prompt was declined.".into());
         }
         if !info.hProcess.is_invalid() {
-            // winget can take a few minutes on a slow connection.
+            // Downloads can take a few minutes on a slow connection.
             let done = WaitForSingleObject(info.hProcess, 15 * 60 * 1000) == WAIT_OBJECT_0;
             let _ = CloseHandle(info.hProcess);
             if !done {
@@ -152,10 +140,10 @@ fn run() -> Result<String, String> {
     let _ = std::fs::remove_file(&script);
     if let Some(path) = out.strip_prefix("ok:") {
         let _ = path;
-        Ok("Set up. LibreHardwareMonitor runs hidden in the tray and starts at sign-in; the temperature appears in a few seconds.".into())
+        Ok("Set up. The sensor helper starts at sign-in with no window; the temperature appears in a few seconds.".into())
     } else if let Some(err) = out.strip_prefix("error:") {
         Err(err.trim().to_string())
     } else {
-        Err("The setup didn't finish. Try again, or install LibreHardwareMonitor yourself and turn on its Web server.".into())
+        Err("The setup didn't finish. Try again.".into())
     }
 }

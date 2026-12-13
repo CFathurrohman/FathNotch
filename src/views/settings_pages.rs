@@ -116,18 +116,20 @@ pub fn general(p: &mut Pg) {
     let hw = crate::services::hwmon::snapshot();
     let (busy, result) = crate::services::cputemp::status();
     let reading = match hw.cpu_temp {
-        Some(t) if hw.cpu_temp_source == "LibreHardwareMonitor" => format!("Working: {t:.0} °C from LibreHardwareMonitor."),
+        Some(t) if hw.cpu_temp_source == "the processor (PawnIO)" => format!("Working: {t:.0} °C, read from the processor."),
+        Some(t) if hw.cpu_temp_source == "LibreHardwareMonitor" => format!("Working: {t:.0} °C from LibreHardwareMonitor. Set up again to read the processor directly instead."),
         Some(t) => format!(
             "Now {t:.0} °C from the processor's built-in graphics. Set up reads the CPU itself (needed on most Intel PCs)."
         ),
         None => "Not available on this PC yet. Set up makes it work on any PC.".to_string(),
     };
     let desc = if result.is_empty() {
-        format!("{reading} Downloads LibreHardwareMonitor and its PawnIO driver (free, open source) from their official releases, asks for administrator permission once, and starts it hidden at sign-in.")
+        format!("{reading} Installs the signed PawnIO driver and its modules from their official releases, asks for administrator permission once, and starts a small helper with no window at sign-in.")
     } else {
         format!("{result} {reading}")
     };
-    let label = if busy { "Setting up…" } else if hw.cpu_temp_source == "LibreHardwareMonitor" { "Set up again" } else { "Set up" };
+    // Once it works the button only repairs (e.g. after moving PCs or a Windows reset).
+    let label = if busy { "Setting up…" } else if hw.cpu_temp_source == "the processor (PawnIO)" || crate::services::sensors::helper_running() { "Repair" } else { "Set up" };
     let bw = p.button_w("Set up again");
     let rr = p.card(Some("CPU TEMPERATURE"), &[R::c("CPU temperature", desc, bw)]);
     if p.button(rr[0], label, !busy) && !busy {
@@ -381,7 +383,7 @@ const IDLE_ITEMS: [(&str, &str, &str); 12] = [
     ("gpu", "GPU", "Graphics card use (the main card), updated every second."),
     ("ram", "Memory", "How much RAM is in use."),
     ("net", "Internet speed", "Download speed, or upload when that's busier."),
-    ("cputemp", "CPU temperature", "From LibreHardwareMonitor, or the processor's built-in graphics (same chip). If it doesn't show (most Intel PCs), use General → CPU temperature → Set up."),
+    ("cputemp", "CPU temperature", "Read from the processor once General → CPU temperature → Set up is done; until then from the processor's built-in graphics (same chip) where Windows reports it."),
     ("gputemp", "GPU temperature", "The main graphics card, as Task Manager shows it."),
 ];
 

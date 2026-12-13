@@ -236,7 +236,11 @@ impl Sampler {
     /// without a driver.
     fn cpu_temp(&mut self) -> Option<(f32, &'static str)> {
         use crate::services::brightness::{get_f64, get_str, query, wmi_at};
-        // LibreHardwareMonitor's local web server (set up by Settings → General → CPU temperature).
+        // FathNotch's own sensor helper (PawnIO, as Argus reads it), set up by Settings → General → CPU temperature.
+        if let Some(t) = crate::services::sensors::shared_cpu_temp() {
+            return Some((t, "the processor (PawnIO)"));
+        }
+        // LibreHardwareMonitor's local web server, for PCs set up with an earlier version.
         if self.lhm_http_fail.map_or(true, |t| t.elapsed() > Duration::from_secs(20)) {
             match lhm_http_cpu() {
                 Some(t) => {

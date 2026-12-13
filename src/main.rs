@@ -981,6 +981,10 @@ fn add_tray(hwnd: HWND) -> Result<NOTIFYICONDATAW> {
 }
 
 fn main() -> Result<()> {
+    // The elevated CPU-sensor helper (started at sign-in by the CPU temperature setup): no window.
+    if std::env::args().any(|a| a == "--sensors") {
+        services::sensors::run_helper();
+    }
     // Any panic (here or on a background thread) goes to the log with its place, so a crash can be found.
     std::panic::set_hook(Box::new(|info| {
         let place = info.location().map_or(String::new(), |l| format!(" at {}:{}", l.file(), l.line()));
@@ -1016,6 +1020,8 @@ fn main() -> Result<()> {
             || std::env::var_os("FATHNOTCH_DEMO").is_some()
             || shot.is_some();
         if !dev {
+            // The install folder copy and a Start menu shortcut (so Search finds it), then "Open at login".
+            settings::ensure_installed();
             settings::apply_startup();
         }
 
